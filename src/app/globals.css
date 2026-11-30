@@ -1,0 +1,107 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  /* Brand Colors */
+  --brand-maroon: #8b0000;
+  --brand-maroon-hover: #6e0000;
+  --brand-tint: #fdf2f2;
+  --brand-border: #f5c2c2;
+
+  /* Light Mode Surfaces & Text */
+  --background: #ffffff;
+  --surface: #f8f9fa;
+  --foreground: #111827;
+  --muted: #4b5563;
+  --border: #e5e7eb;
+
+  /* Status Colors */
+  --success: #15803d;
+  --success-bg: #dcfce7;
+  --success-border: #bbf7d0;
+
+  --warning: #b45309;
+  --warning-bg: #fef3c7;
+  --warning-border: #fde68a;
+
+  --danger: #b91c1c;
+  --danger-bg: #fee2e2;
+  --danger-border: #fecaca;
+}
+
+/* Dark mode tokens ready for future toggle support */
+.dark {
+  --brand-maroon: #b91c1c;
+  --brand-maroon-hover: #dc2626;
+  --brand-tint: #2a1215;
+  --brand-border: #5c1d24;
+
+  --background: #0b0f17;
+  --surface: #111827;
+  --foreground: #f9fafb;
+  --muted: #9ca3af;
+  --border: #1f2937;
+
+  --success: #22c55e;
+  --success-bg: #052e16;
+  --success-border: #14532d;
+
+  --warning: #f59e0b;
+  --warning-bg: #451a03;
+  --warning-border: #78350f;
+
+  --danger: #ef4444;
+  --danger-bg: #450a0a;
+  --danger-border: #7f1d1d;
+}
+
+@theme inline {
+  --color-brand-maroon: var(--brand-maroon);
+  --color-brand-maroon-hover: var(--brand-maroon-hover);
+  --color-brand-tint: var(--brand-tint);
+  --color-brand-border: var(--brand-border);
+
+  --color-background: var(--background);
+  --color-surface: var(--surface);
+  --color-foreground: var(--foreground);
+  --color-muted: var(--muted);
+  --color-border: var(--border);
+
+  --color-success: var(--success);
+  --color-success-bg: var(--success-bg);
+  --color-success-border: var(--success-border);
+
+  --color-warning: var(--warning);
+  --color-warning-bg: var(--warning-bg);
+  --color-warning-border: var(--warning-border);
+
+  --color-danger: var(--danger);
+  --color-danger-bg: var(--danger-bg);
+  --color-danger-border: var(--danger-border);
+
+  --font-sans: var(--font-inter), ui-sans-serif, system-ui, sans-serif;
+  --font-heading: var(--font-plus-jakarta), ui-sans-serif, system-ui, sans-serif;
+}
+
+@layer base {
+  html {
+    scroll-behavior: smooth;
+  }
+
+  html,
+  body {
+    background-color: var(--background);
+    color: var(--foreground);
+    font-family: var(--font-sans);
+  }
+
+  h1,
+  h2,
+  h3,
+  h4,
+  h5,
+  h6 {
+    font-family: var(--font-heading);
+  }
+}

@@ -1,0 +1,153 @@
+import { NextResponse } from "next/server";
+import { AccessToken } from "livekit-server-sdk";
+import { resolveUserRole } from "@/lib/auth/roles";
+import { createClient } from "@/lib/supabase/server";
+
+export async function POST(request: Request) {
+  try {
+    const body = (await request.json().catch(() => null)) as {
+      sessionId?: string;
+      courseId?: string;
+    } | null;
+
+    const sessionId = body?.sessionId?.trim();
+    const courseId = body?.courseId?.trim();
+
+    if (!sessionId || !courseId) {
+      return NextResponse.json(
+        { error: "Missing sessionId or courseId." },
+        { status: 400 }
+      );
+    }
+
+    const supabase = await createClient();
+    const {
+      data: { user },
+    } = await supabase.auth.getUser();
+
+    if (!user) {
+      return NextResponse.json(
+        { error: "You must be signed in to join a live classroom." },
+        { status: 401 }
+      );
+    }
+
+    const role = await resolveUserRole(supabase, user);
+
+    const [{ data: course }, { data: enrollment }, { data: session }, { data: profile }] =
+      await Promise.all([
+        supabase
+          .from("courses")
+          .select("id, lecturer_id, course_rep_id")
+          .eq("id", courseId)
+          .maybeSingle(),
+        supabase
+          .from("enrollments")
+          .select("id")
+          .eq("course_id", courseId)
+          .eq("student_id", user.id)
+          .maybeSingle(),
+        supabase
+          .from("live_sessions")
+          .select("*")
+          .eq("id", sessionId)
+          .eq("course_id", courseId)
+          .maybeSingle(),
+        supabase
+          .from("users")
+          .select("full_name")
+          .eq("id", user.id)
+          .maybeSingle(),
+      ]);
+
+    if (!course) {
+      return NextResponse.json(
+        { error: "Course not found." },
+        { status: 404 }
+      );
+    }
+
+    const isLecturer = course.lecturer_id === user.id || role === "admin";
+    const isMember =
+      isLecturer || course.course_rep_id === user.id || Boolean(enrollment);
+
+    if (!isMember) {
+      return NextResponse.json(
+        { error: "You must be enrolled in this course to join the live class." },
+        { status: 403 }
+      );
+    }
+
+    if (!session) {
+      return NextResponse.json(
+        { error: "Live session not found." },
+        { status: 404 }
+      );
+    }
+
+    if (session.status === "ended") {
+      return NextResponse.json(
+        { error: "This live class has already ended." },
+        { status: 400 }
+      );
+    }
+
+    if (session.status !== "live" && !isLecturer) {
+      return NextResponse.json(
+        { error: "This live class has not started yet." },
+        { status: 400 }
+      );
+    }
+
+    const livekitUrl = process.env.NEXT_PUBLIC_LIVEKIT_URL;
+    const apiKey = process.env.LIVEKIT_API_KEY;
+    const apiSecret = process.env.LIVEKIT_API_SECRET;
+
+    if (!livekitUrl || !apiKey || !apiSecret) {
+      return NextResponse.json(
+        {
+          error:
+            "LiveKit is not configured yet. Add LIVEKIT_API_KEY, LIVEKIT_API_SECRET, and NEXT_PUBLIC_LIVEKIT_URL to .env.local.",
+        },
+        { status: 503 }
+      );
+    }
+
+    const metadataName =
+      typeof user.user_metadata?.full_name === "string"
+        ? user.user_metadata.full_name
+        : null;
+    const fullName =
+      profile?.full_name ?? metadataName ?? user.email ?? "UniFlow Member";
+
+    const accessToken = new AccessToken(apiKey, apiSecret, {
+      identity: user.id,
+      name: `${fullName}${isLecturer ? " (Lecturer)" : ""}`,
+      ttl: "4h",
+    });
+
+    accessToken.addGrant({
+      roomJoin: true,
+      room: session.livekit_room_id,
+      canPublish: true,
+      canSubscribe: true,
+      canPublishData: true,
+      roomAdmin: isLecturer,
+    });
+
+    const jwt = await accessToken.toJwt();
+
+    return NextResponse.json({
+      token: jwt,
+      serverUrl: livekitUrl,
+      roomName: session.livekit_room_id,
+    });
+  } catch (err) {
+    const message =
+      err instanceof Error
+        ? err.message
+        : "Unable to generate LiveKit classroom token.";
+    return NextResponse.json({ error: message }, { status: 500 });
+  }
+}
+
