@@ -26,9 +26,13 @@ import {
   togglePinMessage,
   type CourseMessageWithSender,
 } from "@/app/actions/chat";
+import {
+  BroadcastsPanel,
+  type BroadcastHistoryItem,
+} from "@/components/chat/BroadcastsPanel";
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
-import { Card, CardContent } from "@/components/ui/Card";
+import { Card } from "@/components/ui/Card";
 import { createClient } from "@/lib/supabase/client";
 import { cn } from "@/lib/utils";
 import type { CourseMessage, UserRole } from "@/types/database";
@@ -47,6 +51,7 @@ export interface CourseChatTabProps {
   initialMessages: CourseMessageWithSender[];
   initialPinnedMessages: CourseMessageWithSender[];
   participants: ChatParticipantInfo[];
+  broadcasts: BroadcastHistoryItem[];
 }
 
 type ChatSubView = "discussion" | "broadcasts";
@@ -87,6 +92,7 @@ export function CourseChatTab({
   initialMessages,
   initialPinnedMessages,
   participants,
+  broadcasts,
 }: CourseChatTabProps) {
   const [subView, setSubView] = useState<ChatSubView>("discussion");
   const [messages, setMessages] =
@@ -369,23 +375,11 @@ export function CourseChatTab({
       </div>
 
       {subView === "broadcasts" ? (
-        <Card>
-          <CardContent className="flex flex-col items-center justify-center py-14 text-center">
-            <div className="flex h-12 w-12 items-center justify-center rounded-xl border border-brand-border bg-brand-tint text-brand-maroon">
-              <Megaphone className="h-6 w-6" />
-            </div>
-            <Badge variant="maroon" className="mt-4">
-              Coming in Step 13
-            </Badge>
-            <h3 className="mt-3 font-heading text-base font-semibold text-foreground">
-              Multi-Channel Urgent Broadcasts
-            </h3>
-            <p className="mt-1.5 max-w-md text-sm text-muted">
-              Push venue changes and urgent class announcements simultaneously
-              via In-App, Email, and WhatsApp from this panel.
-            </p>
-          </CardContent>
-        </Card>
+        <BroadcastsPanel
+          courseId={courseId}
+          canSendBroadcasts={canPin}
+          broadcasts={broadcasts}
+        />
       ) : (
         <Card className="flex h-[36rem] flex-col overflow-hidden">
           {/* Collapsible Pinned Banner */}

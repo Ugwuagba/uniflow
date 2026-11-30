@@ -2,6 +2,10 @@ import { Suspense } from "react";
 import Link from "next/link";
 import { ArrowLeft, BookOpen, ShieldAlert, User } from "lucide-react";
 import type { CourseMessageWithSender } from "@/app/actions/chat";
+import type {
+  BroadcastDeliveryCounts,
+  BroadcastHistoryItem,
+} from "@/components/chat/BroadcastsPanel";
 import type { ChatParticipantInfo } from "@/components/chat/CourseChatTab";
 import { CopyJoinCodeButton } from "@/components/courses/CopyJoinCodeButton";
 import {
@@ -131,6 +135,7 @@ async function CourseWorkspaceContent({
     { data: resultBatchesData },
     { data: textbooksData },
     { data: liveSessionsData },
+    { data: broadcastsData },
   ] = await Promise.all([
     readClient
       .from("users")
@@ -172,9 +177,15 @@ async function CourseWorkspaceContent({
       .select("*")
       .eq("course_id", course.id)
       .order("scheduled_at", { ascending: false }),
+    supabase
+      .from("broadcasts")
+      .select("*")
+      .eq("course_id", course.id)
+      .order("created_at", { ascending: false }),
   ]);
 
   const liveSessions = liveSessionsData ?? [];
+  const rawBroadcasts = broadcastsData ?? [];
 
   const canManageTextbooks = isLecturer || isCourseRep;
   const textbooks = textbooksData ?? [];
@@ -298,7 +309,7 @@ async function CourseWorkspaceContent({
   const rawPinnedMessages = pinnedMessagesData ?? [];
   const unknownSenderIds = Array.from(
     new Set(
-      [...latestMessagesAsc, ...rawPinnedMessages]
+      [...latestMessagesAsc, ...rawPinnedMessages, ...rawBroadcasts]
         .map((m) => m.sender_id)
         .filter((id) => !participantMap.has(id))
     )
@@ -339,6 +350,43 @@ async function CourseWorkspaceContent({
   const initialMessages = latestMessagesAsc.map(enrichChatMessage);
   const initialPinnedMessages = rawPinnedMessages.map(enrichChatMessage);
   const chatParticipants = Array.from(participantMap.values());
+
+  const broadcastIds = rawBroadcasts.map((b) => b.id);
+  const deliveryMap = new Map<
+    string,
+    Record<"in_app" | "email" | "whatsapp", BroadcastDeliveryCounts>
+  >();
+
+  if (canManageTextbooks && broadcastIds.length > 0) {
+    const { data: deliveriesData } = await supabase
+      .from("broadcast_deliveries")
+      .select("broadcast_id, channel, status")
+      .in("broadcast_id", broadcastIds);
+
+    (deliveriesData ?? []).forEach((row) => {
+      const existing = deliveryMap.get(row.broadcast_id) ?? {
+        in_app: { queued: 0, sent: 0, failed: 0 },
+        email: { queued: 0, sent: 0, failed: 0 },
+        whatsapp: { queued: 0, sent: 0, failed: 0 },
+      };
+      existing[row.channel][row.status] += 1;
+      deliveryMap.set(row.broadcast_id, existing);
+    });
+  }
+
+  const broadcasts: BroadcastHistoryItem[] = rawBroadcasts.map((b) => {
+    const sender = participantMap.get(b.sender_id);
+    return {
+      ...b,
+      sender_name: sender?.fullName ?? "Course Staff",
+      sender_role: sender?.role ?? "lecturer",
+      deliverySummary: deliveryMap.get(b.id) ?? {
+        in_app: { queued: 0, sent: 0, failed: 0 },
+        email: { queued: 0, sent: 0, failed: 0 },
+        whatsapp: { queued: 0, sent: 0, failed: 0 },
+      },
+    };
+  });
 
   const canSeeJoinCode = isLecturer || isCourseRep;
 
@@ -427,6 +475,7 @@ async function CourseWorkspaceContent({
         textbooks={textbooks}
         textbookPayments={textbookPayments}
         liveSessions={liveSessions}
+        broadcasts={broadcasts}
       />
     </div>
   );

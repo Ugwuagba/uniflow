@@ -4,7 +4,6 @@ import { useState, type ReactNode } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import {
-  Bell,
   BookMarked,
   BookOpen,
   FileSpreadsheet,
@@ -15,12 +14,13 @@ import {
   X,
 } from "lucide-react";
 import { signOut } from "@/app/actions/auth";
+import { NotificationBell } from "@/components/dashboard/NotificationBell";
 import { BrandLogo } from "@/components/layout/BrandLogo";
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import type { CurrentUserContext } from "@/lib/courses/queries";
 import { cn } from "@/lib/utils";
-import type { UserRole } from "@/types/database";
+import type { Notification, UserRole } from "@/types/database";
 
 type NavIconName =
   | "overview"
@@ -91,6 +91,8 @@ interface SidebarContentProps {
   user: CurrentUserContext;
   navItems: NavItem[];
   pathname: string;
+  initialNotifications: Notification[];
+  showNotificationBell?: boolean;
   onNavigate?: () => void;
 }
 
@@ -98,12 +100,14 @@ function SidebarContent({
   user,
   navItems,
   pathname,
+  initialNotifications,
+  showNotificationBell = false,
   onNavigate,
 }: SidebarContentProps) {
   return (
     <div className="flex h-full flex-col justify-between bg-background">
       <div>
-        <div className="flex h-16 items-center border-b border-border px-5">
+        <div className="flex h-16 items-center justify-between gap-2 border-b border-border px-5">
           <Link
             href={navItems[0]?.href ?? "/"}
             onClick={onNavigate}
@@ -112,6 +116,13 @@ function SidebarContent({
           >
             <BrandLogo size="sm" />
           </Link>
+          {showNotificationBell ? (
+            <NotificationBell
+              userId={user.id}
+              initialNotifications={initialNotifications}
+              align="left"
+            />
+          ) : null}
         </div>
 
         <nav aria-label="Dashboard navigation" className="space-y-1 p-4">
@@ -189,7 +200,7 @@ function SidebarContent({
 
 export interface DashboardShellProps {
   user: CurrentUserContext;
-  unreadNotifications?: number;
+  initialNotifications?: Notification[];
   children: ReactNode;
 }
 
@@ -198,7 +209,7 @@ export interface DashboardShellProps {
  */
 export function DashboardShell({
   user,
-  unreadNotifications = 0,
+  initialNotifications = [],
   children,
 }: DashboardShellProps) {
   const pathname = usePathname();
@@ -209,7 +220,13 @@ export function DashboardShell({
     <div className="min-h-screen bg-surface text-foreground">
       {/* Desktop fixed left sidebar */}
       <aside className="fixed inset-y-0 left-0 z-30 hidden w-64 border-r border-border bg-background lg:block">
-        <SidebarContent user={user} navItems={navItems} pathname={pathname} />
+        <SidebarContent
+          user={user}
+          navItems={navItems}
+          pathname={pathname}
+          initialNotifications={initialNotifications}
+          showNotificationBell
+        />
       </aside>
 
       {/* Mobile top header bar */}
@@ -223,16 +240,11 @@ export function DashboardShell({
         </Link>
 
         <div className="flex items-center gap-2">
-          <button
-            type="button"
-            aria-label={`Notifications (${unreadNotifications} unread)`}
-            className="relative inline-flex h-9 w-9 items-center justify-center rounded-lg border border-border bg-background text-foreground transition-colors hover:bg-surface"
-          >
-            <Bell className="h-4 w-4" />
-            <span className="absolute -right-1 -top-1 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-brand-maroon px-1 text-[10px] font-bold text-white">
-              {unreadNotifications > 9 ? "9+" : unreadNotifications}
-            </span>
-          </button>
+          <NotificationBell
+            userId={user.id}
+            initialNotifications={initialNotifications}
+            align="right"
+          />
 
           <button
             type="button"
@@ -267,6 +279,7 @@ export function DashboardShell({
               user={user}
               navItems={navItems}
               pathname={pathname}
+              initialNotifications={initialNotifications}
               onNavigate={() => setDrawerOpen(false)}
             />
           </div>

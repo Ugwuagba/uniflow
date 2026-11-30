@@ -154,6 +154,13 @@ export async function POST(request: Request) {
       );
     }
 
+    if (!filePath.startsWith(`${user.id}/${textbookId}/`)) {
+      return NextResponse.json(
+        { error: "Invalid receipt storage path." },
+        { status: 403 }
+      );
+    }
+
     // Prevent duplicate active submissions for the same textbook by this student.
     const { data: existingPayment } = await supabase
       .from("textbook_payments")

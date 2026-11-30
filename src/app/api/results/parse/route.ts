@@ -228,6 +228,13 @@ export async function POST(request: Request) {
       );
     }
 
+    if (!filePath.startsWith(`${user.id}/${courseId}/`)) {
+      return NextResponse.json(
+        { error: "Invalid broadsheet storage path." },
+        { status: 403 }
+      );
+    }
+
     const { data: batch, error: batchError } = await supabase
       .from("result_batches")
       .insert({

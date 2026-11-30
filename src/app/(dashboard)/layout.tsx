@@ -9,14 +9,15 @@ async function AuthenticatedDashboardLayout({
 }) {
   const { supabase, user } = await requireCurrentUserContext();
 
-  const { count: unreadCount } = await supabase
+  const { data: notifications } = await supabase
     .from("notifications")
-    .select("id", { count: "exact", head: true })
+    .select("*")
     .eq("user_id", user.id)
-    .eq("is_read", false);
+    .order("created_at", { ascending: false })
+    .limit(15);
 
   return (
-    <DashboardShell user={user} unreadNotifications={unreadCount ?? 0}>
+    <DashboardShell user={user} initialNotifications={notifications ?? []}>
       {children}
     </DashboardShell>
   );

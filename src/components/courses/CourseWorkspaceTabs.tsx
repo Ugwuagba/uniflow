@@ -17,6 +17,7 @@ import {
 import type { CourseMessageWithSender } from "@/app/actions/chat";
 import { assignCourseRep } from "@/app/actions/courses";
 import { AssignmentsTab } from "@/components/assignments/AssignmentsTab";
+import type { BroadcastHistoryItem } from "@/components/chat/BroadcastsPanel";
 import {
   CourseChatTab,
   type ChatParticipantInfo,
@@ -78,6 +79,7 @@ export interface CourseWorkspaceTabsProps {
   textbooks: Textbook[];
   textbookPayments: TextbookPayment[];
   liveSessions: LiveSession[];
+  broadcasts: BroadcastHistoryItem[];
 }
 
 export type TabId =
@@ -135,6 +137,7 @@ export function CourseWorkspaceTabs({
   textbooks,
   textbookPayments,
   liveSessions,
+  broadcasts,
 }: CourseWorkspaceTabsProps) {
   const router = useRouter();
   const resolvedInitialTab: TabId =
@@ -373,6 +376,7 @@ export function CourseWorkspaceTabs({
           initialMessages={initialMessages}
           initialPinnedMessages={initialPinnedMessages}
           participants={chatParticipants}
+          broadcasts={broadcasts}
         />
       )}
     </div>
