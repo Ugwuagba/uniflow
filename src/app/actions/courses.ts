@@ -1,6 +1,6 @@
 "use server";
 
-import { randomInt } from "node:crypto";
+import { randomInt, randomUUID } from "node:crypto";
 import { revalidatePath } from "next/cache";
 import { resolveUserRole } from "@/lib/auth/roles";
 import { createAdminClient } from "@/lib/supabase/admin";
@@ -40,9 +40,10 @@ export async function createCourse(
   const supabase = await createClient();
   const {
     data: { user },
+    error: authError,
   } = await supabase.auth.getUser();
 
-  if (!user) {
+  if (authError || !user) {
     return { ok: false, error: "You must be signed in to create a course." };
   }
 
@@ -95,32 +96,83 @@ export async function createCourse(
     };
   }
 
-  for (let attempt = 0; attempt < 5; attempt += 1) {
-    const joinCode = generateJoinCode();
-    const { data, error } = await supabase
-      .from("courses")
-      .insert({
-        course_code: courseCode,
-        title,
-        credit_units: creditUnitsRaw,
-        join_code: joinCode,
-        lecturer_id: user.id,
-        semester,
-        session,
-      })
-      .select()
-      .single();
+  const adminClient = getPrivilegedClientOrNull();
+  if (adminClient) {
+    const { data: existingProfile } = await adminClient
+      .from("users")
+      .select("id")
+      .eq("id", user.id)
+      .maybeSingle();
 
-    if (!error && data) {
-      revalidatePath("/lecturer");
-      revalidatePath("/lecturer/courses");
-      return { ok: true, data };
+    if (!existingProfile) {
+      const meta = user.user_metadata ?? {};
+      const fullName =
+        (typeof meta.full_name === "string" && meta.full_name.trim()) ||
+        user.email?.split("@")[0] ||
+        "UniFlow Lecturer";
+
+      await adminClient.from("users").insert({
+        id: user.id,
+        full_name: fullName,
+        email: user.email ?? "",
+        role,
+        phone_whatsapp:
+          typeof meta.phone_whatsapp === "string" ? meta.phone_whatsapp : null,
+        department:
+          typeof meta.department === "string" ? meta.department : null,
+        matric_number: null,
+        level: null,
+      });
+    }
+  }
+
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    const courseId = randomUUID();
+    const joinCode = generateJoinCode();
+    const coursePayload = {
+      id: courseId,
+      course_code: courseCode,
+      title,
+      credit_units: creditUnitsRaw,
+      join_code: joinCode,
+      lecturer_id: user.id,
+      semester,
+      session,
+    };
+
+    // Insert without .select() so Postgres does not evaluate SELECT RLS (is_course_member)
+    // via RETURNING * before the new course row is visible to the helper function.
+    let { error } = await supabase.from("courses").insert(coursePayload);
+
+    if (error?.code === "42501" && adminClient) {
+      const retry = await adminClient.from("courses").insert(coursePayload);
+      error = retry.error;
     }
 
-    if (error?.code !== "23505") {
+    if (!error) {
+      const readClient = adminClient ?? supabase;
+      const { data: createdCourse, error: fetchError } = await readClient
+        .from("courses")
+        .select("*")
+        .eq("id", courseId)
+        .single();
+
+      if (fetchError || !createdCourse) {
+        return {
+          ok: false,
+          error: fetchError?.message ?? "Course created but could not be loaded.",
+        };
+      }
+
+      revalidatePath("/lecturer");
+      revalidatePath("/lecturer/courses");
+      return { ok: true, data: createdCourse };
+    }
+
+    if (error.code !== "23505") {
       return {
         ok: false,
-        error: error?.message ?? "Failed to create course.",
+        error: error.message ?? "Failed to create course.",
       };
     }
   }

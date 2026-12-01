@@ -54,8 +54,12 @@ export function CreateCourseModal() {
       setCreditUnits("3");
       resetAndClose();
       router.refresh();
-    } catch {
-      setError("Unexpected error while creating course.");
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : "Unexpected error while creating course."
+      );
     } finally {
       setLoading(false);
     }
