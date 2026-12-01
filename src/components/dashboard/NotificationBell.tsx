@@ -65,9 +65,10 @@ export function NotificationBell({
 
   useEffect(() => {
     const supabase = createClient();
+    const instanceId = Math.random().toString(36).slice(2);
 
     const channel = supabase
-      .channel(`user-notifications-${userId}`)
+      .channel(`user-notifications-${userId}-${instanceId}`)
       .on(
         "postgres_changes",
         {
@@ -102,7 +103,7 @@ export function NotificationBell({
       .subscribe();
 
     return () => {
-      supabase.removeChannel(channel);
+      void supabase.removeChannel(channel);
     };
   }, [userId]);
 

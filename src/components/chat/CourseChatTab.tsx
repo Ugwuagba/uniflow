@@ -176,8 +176,9 @@ export function CourseChatTab({
       };
     }
 
+    const instanceId = Math.random().toString(36).slice(2);
     const channel = supabase
-      .channel(`course-chat-${courseId}`)
+      .channel(`course-chat-${courseId}-${instanceId}`)
       .on(
         "postgres_changes",
         {
@@ -233,7 +234,7 @@ export function CourseChatTab({
       .subscribe();
 
     return () => {
-      supabase.removeChannel(channel);
+      void supabase.removeChannel(channel);
     };
   }, [courseId]);
 
