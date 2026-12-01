@@ -13,7 +13,13 @@ export interface NotificationBellProps {
   align?: "left" | "right";
 }
 
-function formatNotifTime(iso: string, nowMs: number): string {
+function formatNotifTime(iso: string, nowMs: number | null): string {
+  if (nowMs === null) {
+    return new Date(iso).toLocaleDateString(undefined, {
+      month: "short",
+      day: "numeric",
+    });
+  }
   const diffSec = Math.floor(
     (nowMs - new Date(iso).getTime()) / 1000
   );
@@ -38,17 +44,23 @@ export function NotificationBell({
 }: NotificationBellProps) {
   const router = useRouter();
   const [open, setOpen] = useState(false);
-  const [nowMs, setNowMs] = useState<number>(() => Date.now());
+  const [nowMs, setNowMs] = useState<number | null>(null);
   const [notifications, setNotifications] =
     useState<Notification[]>(initialNotifications);
   const [markingAll, setMarkingAll] = useState(false);
   const containerRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
+    const initialTimer = window.setTimeout(() => {
+      setNowMs(Date.now());
+    }, 0);
     const timer = window.setInterval(() => {
       setNowMs(Date.now());
     }, 60_000);
-    return () => window.clearInterval(timer);
+    return () => {
+      window.clearTimeout(initialTimer);
+      window.clearInterval(timer);
+    };
   }, []);
 
   useEffect(() => {

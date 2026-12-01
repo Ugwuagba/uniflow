@@ -46,11 +46,17 @@ export interface AssignmentsTabProps {
 function getDeadlineBadge(
   deadlineAt: string,
   allowLate: boolean,
-  nowMs: number
+  nowMs: number | null
 ): {
   label: string;
   variant: "default" | "warning" | "danger" | "success";
 } {
+  if (nowMs === null) {
+    return {
+      label: formatDeadlineDate(deadlineAt),
+      variant: "default",
+    };
+  }
   const diffMs = new Date(deadlineAt).getTime() - nowMs;
   if (diffMs <= 0) {
     return allowLate
@@ -96,7 +102,7 @@ export function AssignmentsTab({
   mySubmissions,
 }: AssignmentsTabProps) {
   const router = useRouter();
-  const [nowMs, setNowMs] = useState<number>(() => Date.now());
+  const [nowMs, setNowMs] = useState<number | null>(null);
   const [activeAssignment, setActiveAssignment] = useState<Assignment | null>(
     null
   );
@@ -108,10 +114,16 @@ export function AssignmentsTab({
   const [actionError, setActionError] = useState<string | null>(null);
 
   useEffect(() => {
+    const initialTimer = window.setTimeout(() => {
+      setNowMs(Date.now());
+    }, 0);
     const timer = window.setInterval(() => {
       setNowMs(Date.now());
     }, 60_000);
-    return () => window.clearInterval(timer);
+    return () => {
+      window.clearTimeout(initialTimer);
+      window.clearInterval(timer);
+    };
   }, []);
 
   async function handleDelete(assignmentId: string) {
@@ -202,6 +214,7 @@ export function AssignmentsTab({
             const submission = mySubmissions[assignment.id];
             const submittedCount = submissionCounts[assignment.id] ?? 0;
             const isPastClosed =
+              nowMs !== null &&
               nowMs > new Date(assignment.deadline_at).getTime() &&
               !assignment.allow_late;
 

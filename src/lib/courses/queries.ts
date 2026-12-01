@@ -1,4 +1,5 @@
 import { redirect } from "next/navigation";
+import { connection } from "next/server";
 import { normalizeUserRole } from "@/lib/auth/roles";
 import { calculateGpa, getAcademicStanding } from "@/lib/results/gpa";
 import { createClient } from "@/lib/supabase/server";
@@ -26,6 +27,7 @@ export async function requireCurrentUserContext(): Promise<{
   supabase: Awaited<ReturnType<typeof createClient>>;
   user: CurrentUserContext;
 }> {
+  await connection();
   const supabase = await createClient();
   const {
     data: { user: authUser },
@@ -80,6 +82,7 @@ export async function getLecturerDashboardData(
   supabase: Awaited<ReturnType<typeof createClient>>,
   lecturerId: string
 ) {
+  await connection();
   const { data: coursesData } = await supabase
     .from("courses")
     .select("*")
@@ -139,6 +142,7 @@ export async function getStudentDashboardData(
   supabase: Awaited<ReturnType<typeof createClient>>,
   userId: string
 ) {
+  await connection();
   const [{ data: enrollmentRows }, { data: repCourses }, { data: gpaRows }] =
     await Promise.all([
       supabase

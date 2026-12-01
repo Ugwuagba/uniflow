@@ -33,7 +33,7 @@ export function CreateAssignmentModal({
 
   const [title, setTitle] = useState("");
   const [instructions, setInstructions] = useState("");
-  const [deadlineLocal, setDeadlineLocal] = useState(defaultDeadlineValue);
+  const [deadlineLocal, setDeadlineLocal] = useState("");
   const [requiresVideoDefense, setRequiresVideoDefense] = useState(false);
   const [allowLate, setAllowLate] = useState(false);
 
@@ -84,7 +84,14 @@ export function CreateAssignmentModal({
 
   return (
     <>
-      <Button variant="primary" size="md" onClick={() => setOpen(true)}>
+      <Button
+        variant="primary"
+        size="md"
+        onClick={() => {
+          setDeadlineLocal((prev) => prev || defaultDeadlineValue());
+          setOpen(true);
+        }}
+      >
         <Plus className="h-4 w-4" />
         Create Assignment
       </Button>

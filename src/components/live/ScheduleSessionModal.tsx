@@ -34,7 +34,7 @@ export function ScheduleSessionModal({
   const [error, setError] = useState<string | null>(null);
 
   const [title, setTitle] = useState("");
-  const [scheduledLocal, setScheduledLocal] = useState(defaultScheduledValue);
+  const [scheduledLocal, setScheduledLocal] = useState("");
 
   function closeModal() {
     if (loading) return;
@@ -77,7 +77,14 @@ export function ScheduleSessionModal({
 
   return (
     <>
-      <Button variant="secondary" size="md" onClick={() => setOpen(true)}>
+      <Button
+        variant="secondary"
+        size="md"
+        onClick={() => {
+          setScheduledLocal((prev) => prev || defaultScheduledValue());
+          setOpen(true);
+        }}
+      >
         <CalendarPlus className="h-4 w-4 text-brand-maroon" />
         Schedule Class
       </Button>
