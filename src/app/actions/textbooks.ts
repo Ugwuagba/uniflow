@@ -2,6 +2,7 @@
 
 import { revalidatePath } from "next/cache";
 import { resolveUserRole } from "@/lib/auth/roles";
+import { isUserCourseRepForCourse } from "@/lib/constants/academics";
 import {
   notifyEnrolledCourseStudents,
   sendCourseNotifications,
@@ -32,7 +33,7 @@ function getPrivilegedClientOrNull() {
   return createAdminClient();
 }
 
-async function authorizeCourseStaff(courseId: string) {
+async function authorizeCourseRepForTextbooks(courseId: string) {
   const supabase = await createClient();
   const {
     data: { user },
@@ -42,40 +43,59 @@ async function authorizeCourseStaff(courseId: string) {
     return { ok: false as const, error: "You must be signed in." };
   }
 
-  const role = await resolveUserRole(supabase, user);
-  const { data: course } = await supabase
-    .from("courses")
-    .select("id, lecturer_id, course_rep_id, course_code")
-    .eq("id", courseId)
-    .maybeSingle();
+  const dbClient = getPrivilegedClientOrNull() ?? supabase;
+  const [role, { data: userProfile }, { data: course }] = await Promise.all([
+    resolveUserRole(supabase, user),
+    dbClient
+      .from("users")
+      .select("department, level")
+      .eq("id", user.id)
+      .maybeSingle(),
+    dbClient
+      .from("courses")
+      .select("id, lecturer_id, course_rep_id, course_code, department, level")
+      .eq("id", courseId)
+      .maybeSingle(),
+  ]);
 
   if (!course) {
     return { ok: false as const, error: "Course not found." };
   }
 
-  const isStaff =
-    course.lecturer_id === user.id ||
-    course.course_rep_id === user.id ||
-    role === "admin";
+  const meta = user.user_metadata ?? {};
+  const isCourseRep = isUserCourseRepForCourse(
+    {
+      id: user.id,
+      role,
+      department:
+        userProfile?.department ??
+        (typeof meta.department === "string" ? meta.department : null),
+      level:
+        userProfile?.level ??
+        (typeof meta.level === "string" ? meta.level : null),
+    },
+    course
+  );
 
-  if (!isStaff) {
+  if (!isCourseRep) {
     return {
       ok: false as const,
-      error: "Only the assigned Course Rep or Lecturer can manage textbooks.",
+      error:
+        "Only the Main or Assistant Course Rep for this course can manage textbooks and payment receipts.",
     };
   }
 
-  return { ok: true as const, supabase, user, course };
+  return { ok: true as const, supabase, dbClient, user, course };
 }
 
 /**
- * Course Rep (assigned to course), Lecturer, or Admin: creates a textbook listing.
+ * Course Rep (matching department + level): creates a textbook listing.
  */
 export async function createTextbook(
   courseId: string,
   formData: FormData
 ): Promise<TextbookActionResult<Textbook>> {
-  const auth = await authorizeCourseStaff(courseId);
+  const auth = await authorizeCourseRepForTextbooks(courseId);
   if (!auth.ok) {
     return { ok: false, error: auth.error };
   }
@@ -101,7 +121,7 @@ export async function createTextbook(
 
   const roundedPrice = Math.round(priceRaw * 100) / 100;
 
-  const { data, error } = await auth.supabase
+  const { data, error } = await auth.dbClient
     .from("textbooks")
     .insert({
       course_id: courseId,
@@ -140,12 +160,12 @@ export async function deleteTextbook(
   textbookId: string,
   courseId: string
 ): Promise<TextbookActionResult> {
-  const auth = await authorizeCourseStaff(courseId);
+  const auth = await authorizeCourseRepForTextbooks(courseId);
   if (!auth.ok) {
     return { ok: false, error: auth.error };
   }
 
-  const { error } = await auth.supabase
+  const { error } = await auth.dbClient
     .from("textbooks")
     .delete()
     .eq("id", textbookId)
@@ -180,30 +200,51 @@ export async function getReceiptSignedUrl(
     return { ok: false, error: "Invalid receipt file path." };
   }
 
-  const role = await resolveUserRole(supabase, user);
-  const [{ data: course }, { data: enrollment }] = await Promise.all([
-    supabase
-      .from("courses")
-      .select("id, lecturer_id, course_rep_id")
-      .eq("id", courseId)
-      .maybeSingle(),
-    supabase
-      .from("enrollments")
-      .select("id")
-      .eq("course_id", courseId)
-      .eq("student_id", user.id)
-      .maybeSingle(),
-  ]);
+  const dbClient = getPrivilegedClientOrNull() ?? supabase;
+  const [role, { data: userProfile }, { data: course }, { data: enrollment }] =
+    await Promise.all([
+      resolveUserRole(supabase, user),
+      dbClient
+        .from("users")
+        .select("department, level")
+        .eq("id", user.id)
+        .maybeSingle(),
+      dbClient
+        .from("courses")
+        .select("id, lecturer_id, course_rep_id, department, level")
+        .eq("id", courseId)
+        .maybeSingle(),
+      supabase
+        .from("enrollments")
+        .select("id")
+        .eq("course_id", courseId)
+        .eq("student_id", user.id)
+        .maybeSingle(),
+    ]);
 
   if (!course) {
     return { ok: false, error: "Course not found." };
   }
 
-  const isStaff =
+  const meta = user.user_metadata ?? {};
+  const isCourseRep = isUserCourseRepForCourse(
+    {
+      id: user.id,
+      role,
+      department:
+        userProfile?.department ??
+        (typeof meta.department === "string" ? meta.department : null),
+      level:
+        userProfile?.level ??
+        (typeof meta.level === "string" ? meta.level : null),
+    },
+    course
+  );
+  const isMember =
+    isCourseRep ||
     course.lecturer_id === user.id ||
-    course.course_rep_id === user.id ||
-    role === "admin";
-  const isMember = isStaff || Boolean(enrollment);
+    role === "admin" ||
+    Boolean(enrollment);
 
   if (!isMember) {
     return {
@@ -213,16 +254,14 @@ export async function getReceiptSignedUrl(
   }
 
   const isOwnFile = filePath.startsWith(`${user.id}/`);
-  if (!isOwnFile && !isStaff) {
+  if (!isOwnFile && !isCourseRep) {
     return {
       ok: false,
-      error: "You can only view your own payment receipts.",
+      error: "Only Course Reps can view other students' payment receipts.",
     };
   }
 
-  const storageClient = isOwnFile
-    ? supabase
-    : (getPrivilegedClientOrNull() ?? supabase);
+  const storageClient = isOwnFile ? supabase : dbClient;
 
   const { data, error } = await storageClient.storage
     .from("textbook-receipts")
@@ -239,11 +278,11 @@ export async function getReceiptSignedUrl(
 }
 
 async function resolveCourseTextbook(
-  supabase: Awaited<ReturnType<typeof createClient>>,
+  dbClient: ReturnType<typeof createClient> extends Promise<infer C> ? C : never,
   paymentId: string,
   courseId: string
 ) {
-  const { data: payment } = await supabase
+  const { data: payment } = await dbClient
     .from("textbook_payments")
     .select("*")
     .eq("id", paymentId)
@@ -253,7 +292,7 @@ async function resolveCourseTextbook(
     return { ok: false as const, error: "Payment record not found." };
   }
 
-  const { data: textbook } = await supabase
+  const { data: textbook } = await dbClient
     .from("textbooks")
     .select("id, title, price, course_id")
     .eq("id", payment.textbook_id)
@@ -271,18 +310,18 @@ async function resolveCourseTextbook(
 }
 
 /**
- * Assigned Course Rep, Lecturer, or Admin: returns all payments for a textbook joined with student profiles.
+ * Course Rep (matching department + level): returns all payments for a textbook joined with student profiles.
  */
 export async function getTextbookPayments(
   textbookId: string,
   courseId: string
 ): Promise<TextbookActionResult<TextbookPaymentWithStudent[]>> {
-  const auth = await authorizeCourseStaff(courseId);
+  const auth = await authorizeCourseRepForTextbooks(courseId);
   if (!auth.ok) {
     return { ok: false, error: auth.error };
   }
 
-  const { data: textbook } = await auth.supabase
+  const { data: textbook } = await auth.dbClient
     .from("textbooks")
     .select("id")
     .eq("id", textbookId)
@@ -293,7 +332,7 @@ export async function getTextbookPayments(
     return { ok: false, error: "Textbook listing not found for this course." };
   }
 
-  const readClient = getPrivilegedClientOrNull() ?? auth.supabase;
+  const readClient = auth.dbClient;
   const { data: payments, error } = await readClient
     .from("textbook_payments")
     .select("*")
@@ -356,13 +395,13 @@ export async function updatePaymentStatus(input: {
   courseId: string;
   status: "confirmed" | "flagged";
 }): Promise<TextbookActionResult<TextbookPayment>> {
-  const auth = await authorizeCourseStaff(input.courseId);
+  const auth = await authorizeCourseRepForTextbooks(input.courseId);
   if (!auth.ok) {
     return { ok: false, error: auth.error };
   }
 
   const resolved = await resolveCourseTextbook(
-    auth.supabase,
+    auth.dbClient,
     input.paymentId,
     input.courseId
   );
@@ -383,7 +422,7 @@ export async function updatePaymentStatus(input: {
           collected_at: null,
         };
 
-  const { data: updated, error: updateError } = await auth.supabase
+  const { data: updated, error: updateError } = await auth.dbClient
     .from("textbook_payments")
     .update(updatePayload)
     .eq("id", input.paymentId)
@@ -426,13 +465,13 @@ export async function toggleTextbookCollected(input: {
   courseId: string;
   collected: boolean;
 }): Promise<TextbookActionResult<TextbookPayment>> {
-  const auth = await authorizeCourseStaff(input.courseId);
+  const auth = await authorizeCourseRepForTextbooks(input.courseId);
   if (!auth.ok) {
     return { ok: false, error: auth.error };
   }
 
   const resolved = await resolveCourseTextbook(
-    auth.supabase,
+    auth.dbClient,
     input.paymentId,
     input.courseId
   );
@@ -448,7 +487,7 @@ export async function toggleTextbookCollected(input: {
   }
 
   const collectedAt = input.collected ? new Date().toISOString() : null;
-  const { data: updated, error: updateError } = await auth.supabase
+  const { data: updated, error: updateError } = await auth.dbClient
     .from("textbook_payments")
     .update({
       collected: input.collected,
@@ -487,13 +526,13 @@ export async function deletePaymentAttempt(
   paymentId: string,
   courseId: string
 ): Promise<TextbookActionResult> {
-  const auth = await authorizeCourseStaff(courseId);
+  const auth = await authorizeCourseRepForTextbooks(courseId);
   if (!auth.ok) {
     return { ok: false, error: auth.error };
   }
 
   const resolved = await resolveCourseTextbook(
-    auth.supabase,
+    auth.dbClient,
     paymentId,
     courseId
   );
@@ -501,7 +540,7 @@ export async function deletePaymentAttempt(
     return { ok: false, error: resolved.error };
   }
 
-  const { error } = await auth.supabase
+  const { error } = await auth.dbClient
     .from("textbook_payments")
     .delete()
     .eq("id", paymentId);

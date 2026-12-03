@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
@@ -11,6 +11,7 @@ import {
   Loader2,
   MailCheck,
   Presentation,
+  ShieldCheck,
 } from "lucide-react";
 import { PasswordInput } from "@/components/auth/PasswordInput";
 import { Badge } from "@/components/ui/Badge";
@@ -23,6 +24,13 @@ import {
 } from "@/components/ui/Card";
 import { Input } from "@/components/ui/Input";
 import { getDashboardPathForRole } from "@/lib/auth/roles";
+import {
+  DEPARTMENTS,
+  LEVELS,
+  REP_RANKS,
+  formatRepRankLabel,
+  type RepRank,
+} from "@/lib/constants/academics";
 import { createClient } from "@/lib/supabase/client";
 import { cn } from "@/lib/utils";
 
@@ -54,15 +62,10 @@ const ROLE_OPTIONS: {
   },
 ];
 
-const LEVEL_OPTIONS = [
-  "100L",
-  "200L",
-  "300L",
-  "400L",
-  "500L",
-  "600L",
-  "Postgraduate",
-] as const;
+interface RepSlotState {
+  main: { taken: boolean };
+  assistant: { taken: boolean };
+}
 
 function mapSignupError(message: string): string {
   const lower = message.toLowerCase();
@@ -73,6 +76,10 @@ function mapSignupError(message: string): string {
     lower.includes("users_email_key")
   ) {
     return "An account with this email address already exists. Try logging in instead.";
+  }
+
+  if (lower.includes("idx_users_dept_level_rep_rank")) {
+    return "That Course Rep slot for your department and level is already taken. Select the other position or sign up as a Student.";
   }
 
   if (
@@ -99,9 +106,13 @@ export default function SignupPage() {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [phoneWhatsapp, setPhoneWhatsapp] = useState("");
-  const [department, setDepartment] = useState("");
+  const [departmentSelect, setDepartmentSelect] = useState<string>(DEPARTMENTS[0]);
+  const [customDepartment, setCustomDepartment] = useState("");
   const [matricNumber, setMatricNumber] = useState("");
-  const [level, setLevel] = useState<string>("100L");
+  const [level, setLevel] = useState<string>(LEVELS[0]);
+  const [repRank, setRepRank] = useState<RepRank>("main");
+  const [repSlots, setRepSlots] = useState<RepSlotState | null>(null);
+  const [checkingSlots, setCheckingSlots] = useState(false);
 
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -110,6 +121,68 @@ export default function SignupPage() {
   >(null);
 
   const needsAcademicIdentity = role === "student" || role === "course_rep";
+  const resolvedDepartment = (
+    departmentSelect === "Other" ? customDepartment : departmentSelect
+  ).trim();
+
+  useEffect(() => {
+    if (role !== "course_rep" || !resolvedDepartment || !level) {
+      setRepSlots(null);
+      return;
+    }
+
+    let cancelled = false;
+    const controller = new AbortController();
+
+    async function loadRepSlots() {
+      setCheckingSlots(true);
+      try {
+        const params = new URLSearchParams({
+          department: resolvedDepartment,
+          level,
+        });
+        const response = await fetch(
+          `/api/auth/rep-slots?${params.toString()}`,
+          { signal: controller.signal }
+        );
+        if (!response.ok) return;
+        const payload = (await response.json().catch(() => null)) as {
+          slots?: RepSlotState;
+        } | null;
+
+        if (!cancelled && payload?.slots) {
+          setRepSlots(payload.slots);
+          if (
+            payload.slots.main.taken &&
+            !payload.slots.assistant.taken
+          ) {
+            setRepRank("assistant");
+          } else if (
+            !payload.slots.main.taken &&
+            payload.slots.assistant.taken
+          ) {
+            setRepRank("main");
+          }
+        }
+      } catch {
+        // Ignore abort / transient lookup errors while typing
+      } finally {
+        if (!cancelled) {
+          setCheckingSlots(false);
+        }
+      }
+    }
+
+    const timer = window.setTimeout(() => {
+      void loadRepSlots();
+    }, 200);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [role, resolvedDepartment, level]);
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -118,7 +191,7 @@ export default function SignupPage() {
     const trimmedName = fullName.trim();
     const trimmedEmail = email.trim().toLowerCase();
     const trimmedWhatsapp = phoneWhatsapp.trim();
-    const trimmedDepartment = department.trim();
+    const trimmedDepartment = resolvedDepartment;
     const normalizedMatric = matricNumber.trim().toUpperCase();
 
     if (!trimmedName || !trimmedEmail || !trimmedWhatsapp || !trimmedDepartment) {
@@ -140,6 +213,40 @@ export default function SignupPage() {
 
     setLoading(true);
     try {
+      if (role === "course_rep") {
+        const params = new URLSearchParams({
+          department: trimmedDepartment,
+          level,
+        });
+        const slotRes = await fetch(`/api/auth/rep-slots?${params.toString()}`);
+        const slotPayload = (await slotRes.json().catch(() => null)) as {
+          slots?: RepSlotState;
+        } | null;
+
+        if (slotRes.ok && slotPayload?.slots) {
+          setRepSlots(slotPayload.slots);
+          const selectedTaken = slotPayload.slots[repRank].taken;
+          if (selectedTaken) {
+            const otherRank: RepRank =
+              repRank === "main" ? "assistant" : "main";
+            const bothTaken =
+              slotPayload.slots.main.taken &&
+              slotPayload.slots.assistant.taken;
+
+            setErrorMessage(
+              bothTaken
+                ? `Both Main Course Rep and Assistant Course Rep slots for ${trimmedDepartment} ${level} are already taken. Please sign up as a Student.`
+                : `The ${formatRepRankLabel(
+                    repRank
+                  )} slot for ${trimmedDepartment} ${level} is already taken. Select ${formatRepRankLabel(
+                    otherRank
+                  )} or sign up as a Student.`
+            );
+            return;
+          }
+        }
+      }
+
       const supabase = createClient();
       const { data, error } = await supabase.auth.signUp({
         email: trimmedEmail,
@@ -149,6 +256,7 @@ export default function SignupPage() {
           data: {
             full_name: trimmedName,
             role,
+            rep_rank: role === "course_rep" ? repRank : null,
             phone_whatsapp: trimmedWhatsapp,
             department: trimmedDepartment,
             matric_number: needsAcademicIdentity ? normalizedMatric : null,
@@ -343,14 +451,39 @@ export default function SignupPage() {
             hint="Used for urgent class broadcasts"
           />
 
-          <Input
-            label="Department"
-            name="department"
-            placeholder="Computer Engineering"
-            required
-            value={department}
-            onChange={(e) => setDepartment(e.target.value)}
-          />
+          <div className="w-full space-y-1.5">
+            <label
+              htmlFor="signup-department"
+              className="block text-sm font-medium text-foreground"
+            >
+              Department
+            </label>
+            <select
+              id="signup-department"
+              name="department"
+              required
+              value={departmentSelect}
+              onChange={(e) => setDepartmentSelect(e.target.value)}
+              className="flex h-10 w-full rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground transition-colors focus:border-brand-maroon focus:outline-none focus:ring-2 focus:ring-brand-maroon/20"
+            >
+              {DEPARTMENTS.map((dept) => (
+                <option key={dept} value={dept}>
+                  {dept}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          {departmentSelect === "Other" ? (
+            <Input
+              label="Specify Department"
+              name="customDepartment"
+              placeholder="Enter your department name"
+              required
+              value={customDepartment}
+              onChange={(e) => setCustomDepartment(e.target.value)}
+            />
+          ) : null}
 
           {needsAcademicIdentity ? (
             <div className="grid gap-3 sm:grid-cols-2">
@@ -378,7 +511,7 @@ export default function SignupPage() {
                   onChange={(e) => setLevel(e.target.value)}
                   className="flex h-10 w-full rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground transition-colors focus:border-brand-maroon focus:outline-none focus:ring-2 focus:ring-brand-maroon/20"
                 >
-                  {LEVEL_OPTIONS.map((lvl) => (
+                  {LEVELS.map((lvl) => (
                     <option key={lvl} value={lvl}>
                       {lvl}
                     </option>
@@ -386,6 +519,71 @@ export default function SignupPage() {
                 </select>
               </div>
             </div>
+          ) : null}
+
+          {role === "course_rep" ? (
+            <fieldset className="space-y-2 rounded-xl border border-border bg-surface p-3.5">
+              <div className="flex items-center justify-between gap-2">
+                <legend className="text-xs font-semibold uppercase tracking-wider text-foreground">
+                  Course Rep Position
+                </legend>
+                {checkingSlots ? (
+                  <span className="inline-flex items-center gap-1 text-[11px] text-muted">
+                    <Loader2 className="h-3 w-3 animate-spin" />
+                    Checking slots...
+                  </span>
+                ) : resolvedDepartment ? (
+                  <span className="text-[11px] text-muted">
+                    {resolvedDepartment} &bull; {level}
+                  </span>
+                ) : null}
+              </div>
+
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                {REP_RANKS.map((rank) => {
+                  const taken = Boolean(repSlots?.[rank]?.taken);
+                  const active = repRank === rank;
+                  return (
+                    <button
+                      key={rank}
+                      type="button"
+                      disabled={taken}
+                      onClick={() => {
+                        setRepRank(rank);
+                        setErrorMessage(null);
+                      }}
+                      aria-pressed={active}
+                      className={cn(
+                        "flex items-center justify-between gap-2 rounded-lg border px-3 py-2.5 text-left transition-colors",
+                        taken
+                          ? "cursor-not-allowed border-border bg-surface/60 opacity-60"
+                          : active
+                          ? "cursor-pointer border-brand-maroon bg-brand-tint text-brand-maroon"
+                          : "cursor-pointer border-border bg-background text-foreground hover:border-brand-border"
+                      )}
+                    >
+                      <span className="inline-flex items-center gap-1.5 text-xs font-semibold">
+                        <ShieldCheck className="h-3.5 w-3.5 shrink-0" />
+                        {formatRepRankLabel(rank)}
+                      </span>
+                      <Badge
+                        variant={taken ? "danger" : "success"}
+                        className="text-[10px]"
+                      >
+                        {taken ? "Taken" : "Available"}
+                      </Badge>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {repSlots?.main.taken && repSlots?.assistant.taken ? (
+                <p className="text-[11px] font-medium text-danger">
+                  Both Course Rep slots for {resolvedDepartment} {level} are
+                  taken. Please sign up as a Student instead.
+                </p>
+              ) : null}
+            </fieldset>
           ) : null}
 
           <Button

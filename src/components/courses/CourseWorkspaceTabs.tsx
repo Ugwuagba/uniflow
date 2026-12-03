@@ -1,22 +1,18 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { useRouter, useSearchParams } from "next/navigation";
+import { useSearchParams } from "next/navigation";
 import {
-  AlertCircle,
   BookMarked,
-  CheckCircle2,
   ClipboardCheck,
   FileText,
   FileVideo,
-  Loader2,
   Megaphone,
   MessageSquare,
   Radio,
   Users,
 } from "lucide-react";
 import type { CourseMessageWithSender } from "@/app/actions/chat";
-import { assignCourseRep } from "@/app/actions/courses";
 import { AssignmentsTab } from "@/components/assignments/AssignmentsTab";
 import type { BroadcastHistoryItem } from "@/components/chat/BroadcastsPanel";
 import {
@@ -27,7 +23,6 @@ import { LiveClassTab } from "@/components/live/LiveClassTab";
 import { ResultsTab } from "@/components/results/ResultsTab";
 import { TextbooksTab } from "@/components/textbooks/TextbooksTab";
 import { Badge } from "@/components/ui/Badge";
-import { Button } from "@/components/ui/Button";
 import {
   Card,
   CardContent,
@@ -35,11 +30,13 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/Card";
+import { formatRepRankLabel } from "@/lib/constants/academics";
 import { cn } from "@/lib/utils";
 import type {
   Assignment,
   CourseResult,
   LiveSession,
+  RepRank,
   ResultBatch,
   Submission,
   Textbook,
@@ -52,6 +49,8 @@ export interface RosterStudent {
   matricNumber: string | null;
   level: string | null;
   enrolledAt: string;
+  isCourseRep?: boolean;
+  repRank?: RepRank | null;
 }
 
 export interface CourseWorkspaceTabsProps {
@@ -66,6 +65,7 @@ export interface CourseWorkspaceTabsProps {
   alreadyClaimedCourse: boolean;
   courseRepId: string | null;
   isLecturer?: boolean;
+  isCourseRep?: boolean;
   canManageCourseRep: boolean;
   canPinMessages: boolean;
   canManageTextbooks: boolean;
@@ -133,6 +133,7 @@ export function CourseWorkspaceTabs({
   alreadyClaimedCourse,
   courseRepId,
   isLecturer,
+  isCourseRep = false,
   canManageCourseRep,
   canPinMessages,
   canManageTextbooks,
@@ -152,17 +153,11 @@ export function CourseWorkspaceTabs({
   broadcasts,
 }: CourseWorkspaceTabsProps) {
   const resolvedIsLecturer = isLecturer ?? canManageCourseRep;
-  const router = useRouter();
   const searchParams = useSearchParams();
   const urlTab = searchParams.get("tab") ?? initialTab;
   const [activeTab, setActiveTab] = useState<TabId>(() =>
     resolveTabId(urlTab)
   );
-  const [assigningId, setAssigningId] = useState<string | null>(null);
-  const [feedback, setFeedback] = useState<{
-    type: "error" | "success";
-    text: string;
-  } | null>(null);
 
   useEffect(() => {
     setActiveTab(resolveTabId(urlTab));
@@ -179,34 +174,6 @@ export function CourseWorkspaceTabs({
     const query = params.toString();
     const nextUrl = query ? `/courses/${courseId}?${query}` : `/courses/${courseId}`;
     window.history.replaceState(null, "", nextUrl);
-  }
-
-  async function handleAssignRep(studentId: string, studentName: string) {
-    setFeedback(null);
-    setAssigningId(studentId);
-    try {
-      const result = await assignCourseRep(courseId, studentId);
-      if (!result.ok) {
-        setFeedback({
-          type: "error",
-          text: result.error ?? "Unable to assign Course Rep.",
-        });
-        return;
-      }
-
-      setFeedback({
-        type: "success",
-        text: `${studentName} is now the Course Rep for this course.`,
-      });
-      router.refresh();
-    } catch {
-      setFeedback({
-        type: "error",
-        text: "Unexpected error while updating Course Rep.",
-      });
-    } finally {
-      setAssigningId(null);
-    }
   }
 
   return (
@@ -267,25 +234,6 @@ export function CourseWorkspaceTabs({
           </CardHeader>
 
           <CardContent className="space-y-4">
-            {feedback ? (
-              <div
-                role={feedback.type === "error" ? "alert" : "status"}
-                className={cn(
-                  "flex items-start gap-2 rounded-lg border px-3.5 py-2.5 text-xs font-medium",
-                  feedback.type === "error"
-                    ? "border-danger-border bg-danger-bg text-danger"
-                    : "border-success-border bg-success-bg text-success"
-                )}
-              >
-                {feedback.type === "error" ? (
-                  <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
-                ) : (
-                  <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />
-                )}
-                <span>{feedback.text}</span>
-              </div>
-            ) : null}
-
             {roster.length === 0 ? (
               <div className="rounded-xl border border-dashed border-border bg-surface px-6 py-10 text-center">
                 <Users className="mx-auto h-6 w-6 text-muted" />
@@ -310,8 +258,9 @@ export function CourseWorkspaceTabs({
                   </thead>
                   <tbody className="divide-y divide-border bg-background">
                     {roster.map((student) => {
-                      const isRep = courseRepId === student.id;
-                      const isLoading = assigningId === student.id;
+                      const isRep =
+                        Boolean(student.isCourseRep) ||
+                        courseRepId === student.id;
 
                       return (
                         <tr
@@ -331,27 +280,8 @@ export function CourseWorkspaceTabs({
                             {isRep ? (
                               <Badge variant="maroon" className="gap-1">
                                 <ClipboardCheck className="h-3 w-3" />
-                                Course Rep
+                                {formatRepRankLabel(student.repRank)}
                               </Badge>
-                            ) : canManageCourseRep ? (
-                              <Button
-                                type="button"
-                                variant="secondary"
-                                size="sm"
-                                disabled={assigningId !== null}
-                                onClick={() =>
-                                  handleAssignRep(student.id, student.fullName)
-                                }
-                              >
-                                {isLoading ? (
-                                  <>
-                                    <Loader2 className="h-3 w-3 animate-spin" />
-                                    Assigning...
-                                  </>
-                                ) : (
-                                  "Set as Course Rep"
-                                )}
-                              </Button>
                             ) : (
                               <Badge variant="default">Student</Badge>
                             )}
@@ -368,7 +298,8 @@ export function CourseWorkspaceTabs({
       ) : activeTab === "assignments" ? (
         <AssignmentsTab
           courseId={courseId}
-          isLecturer={canManageCourseRep}
+          isLecturer={resolvedIsLecturer}
+          isCourseRep={isCourseRep}
           totalEnrolled={roster.length}
           assignments={assignments}
           submissionCounts={submissionCounts}
@@ -378,7 +309,7 @@ export function CourseWorkspaceTabs({
         <LiveClassTab
           courseId={courseId}
           courseCode={courseCode}
-          isLecturer={canManageCourseRep}
+          isLecturer={resolvedIsLecturer || isCourseRep}
           sessions={liveSessions}
         />
       ) : activeTab === "results" ? (
@@ -388,7 +319,7 @@ export function CourseWorkspaceTabs({
           courseTitle={courseTitle}
           creditUnits={creditUnits}
           courseSemester={courseSemester}
-          isLecturer={canManageCourseRep}
+          isLecturer={resolvedIsLecturer}
           studentMatricNumber={studentMatricNumber}
           studentLevel={studentLevel}
           alreadyClaimedCourse={alreadyClaimedCourse}
@@ -400,6 +331,7 @@ export function CourseWorkspaceTabs({
           courseId={courseId}
           courseCode={courseCode}
           canManageTextbooks={canManageTextbooks}
+          isLecturer={resolvedIsLecturer}
           textbooks={textbooks}
           payments={textbookPayments}
         />

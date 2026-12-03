@@ -3,7 +3,7 @@
 import { randomInt, randomUUID } from "node:crypto";
 import { revalidatePath } from "next/cache";
 import { resolveUserRole } from "@/lib/auth/roles";
-import { sendCourseNotifications } from "@/lib/notifications/send";
+import { LEVELS } from "@/lib/constants/academics";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { createClient } from "@/lib/supabase/server";
 import type { Course } from "@/types/database";
@@ -16,6 +16,7 @@ export interface CourseActionResult<T = undefined> {
 
 const JOIN_CODE_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 const VALID_SEMESTERS = new Set(["First Semester", "Second Semester"]);
+const VALID_LEVELS = new Set<string>(LEVELS);
 
 function generateJoinCode(): string {
   let code = "";
@@ -57,6 +58,8 @@ export async function createCourse(
     .trim()
     .toUpperCase();
   const title = String(formData.get("title") ?? "").trim();
+  const department = String(formData.get("department") ?? "").trim();
+  const level = String(formData.get("level") ?? "").trim();
   const creditUnitsRaw = Number(formData.get("credit_units"));
   const semester = String(formData.get("semester") ?? "").trim();
   const session = String(formData.get("session") ?? "").trim();
@@ -70,6 +73,17 @@ export async function createCourse(
 
   if (!title || title.length > 140) {
     return { ok: false, error: "Please enter a valid course title." };
+  }
+
+  if (!department || department.length > 120) {
+    return { ok: false, error: "Please select a department for this course." };
+  }
+
+  if (!VALID_LEVELS.has(level)) {
+    return {
+      ok: false,
+      error: "Level must be between 100L and 500L.",
+    };
   }
 
   if (
@@ -134,6 +148,8 @@ export async function createCourse(
       id: courseId,
       course_code: courseCode,
       title,
+      department,
+      level,
       credit_units: creditUnitsRaw,
       join_code: joinCode,
       lecturer_id: user.id,
@@ -167,6 +183,9 @@ export async function createCourse(
 
       revalidatePath("/lecturer");
       revalidatePath("/lecturer/courses");
+      revalidatePath("/course-rep");
+      revalidatePath("/course-rep/courses");
+      revalidatePath("/course-rep/textbooks");
       return { ok: true, data: createdCourse };
     }
 
@@ -286,126 +305,5 @@ export async function joinCourseByCode(
       title: course.title,
     },
   };
-}
-
-/**
- * Lecturer-only: assigns an enrolled student as the course's Course Rep and updates role access.
- */
-export async function assignCourseRep(
-  courseId: string,
-  studentId: string
-): Promise<CourseActionResult> {
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-
-  if (!user) {
-    return { ok: false, error: "You must be signed in." };
-  }
-
-  const callerRole = await resolveUserRole(supabase, user);
-  if (callerRole !== "lecturer" && callerRole !== "admin") {
-    return {
-      ok: false,
-      error: "Only the course lecturer can assign a Course Rep.",
-    };
-  }
-
-  const { data: course } = await supabase
-    .from("courses")
-    .select("id, lecturer_id, course_rep_id, course_code, title")
-    .eq("id", courseId)
-    .maybeSingle();
-
-  if (!course) {
-    return { ok: false, error: "Course not found." };
-  }
-
-  if (course.lecturer_id !== user.id && callerRole !== "admin") {
-    return {
-      ok: false,
-      error: "You do not have permission to manage this course.",
-    };
-  }
-
-  const { data: enrollment } = await supabase
-    .from("enrollments")
-    .select("id")
-    .eq("course_id", courseId)
-    .eq("student_id", studentId)
-    .maybeSingle();
-
-  if (!enrollment) {
-    return {
-      ok: false,
-      error: "Only an enrolled student can be assigned as Course Rep.",
-    };
-  }
-
-  const previousRepId = course.course_rep_id;
-  const { error: updateCourseError } = await supabase
-    .from("courses")
-    .update({ course_rep_id: studentId })
-    .eq("id", courseId);
-
-  if (updateCourseError) {
-    return { ok: false, error: updateCourseError.message };
-  }
-
-  const adminClient = getPrivilegedClientOrNull();
-  if (adminClient) {
-    const { data: targetUser } = await adminClient
-      .from("users")
-      .select("role")
-      .eq("id", studentId)
-      .maybeSingle();
-
-    if (targetUser?.role === "student") {
-      await adminClient
-        .from("users")
-        .update({ role: "course_rep" })
-        .eq("id", studentId);
-    }
-
-    if (previousRepId && previousRepId !== studentId) {
-      const { count } = await adminClient
-        .from("courses")
-        .select("id", { count: "exact", head: true })
-        .eq("course_rep_id", previousRepId);
-
-      if ((count ?? 0) === 0) {
-        const { data: prevUser } = await adminClient
-          .from("users")
-          .select("role")
-          .eq("id", previousRepId)
-          .maybeSingle();
-
-        if (prevUser?.role === "course_rep") {
-          await adminClient
-            .from("users")
-            .update({ role: "student" })
-            .eq("id", previousRepId);
-        }
-      }
-    }
-  }
-
-  await sendCourseNotifications({
-    supabase,
-    userIds: [studentId],
-    title: `${course.course_code}: Assigned as Course Rep`,
-    message: `You have been assigned as Course Rep for ${course.course_code} (${course.title}).`,
-    link: `/courses/${courseId}?tab=overview`,
-    excludeUserId: user.id,
-  });
-
-  revalidatePath(`/courses/${courseId}`);
-  revalidatePath("/lecturer");
-  revalidatePath("/lecturer/courses");
-  revalidatePath("/student");
-  revalidatePath("/course-rep");
-
-  return { ok: true };
 }
 

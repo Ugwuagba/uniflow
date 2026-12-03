@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { getDashboardPathForRole, resolveUserRole } from "@/lib/auth/roles";
+import { syncUserProfileFromAuth } from "@/lib/auth/sync-profile";
 import { createClient } from "@/lib/supabase/server";
 
 /**
@@ -27,6 +28,7 @@ export async function GET(request: Request) {
 
   let destination = "/login";
   if (user) {
+    await syncUserProfileFromAuth(supabase, user);
     if (nextParam && nextParam.startsWith("/") && !nextParam.startsWith("//")) {
       destination = nextParam;
     } else {

@@ -6,6 +6,7 @@ import { AlertCircle, Loader2, Plus, X } from "lucide-react";
 import { createCourse } from "@/app/actions/courses";
 import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
+import { DEPARTMENTS, LEVELS } from "@/lib/constants/academics";
 
 /**
  * Lecturer modal trigger and form for creating a new course.
@@ -18,11 +19,18 @@ export function CreateCourseModal() {
 
   const [courseCode, setCourseCode] = useState("");
   const [title, setTitle] = useState("");
+  const [departmentSelect, setDepartmentSelect] = useState<string>(DEPARTMENTS[0]);
+  const [customDepartment, setCustomDepartment] = useState("");
+  const [level, setLevel] = useState<string>(LEVELS[0]);
   const [creditUnits, setCreditUnits] = useState("3");
   const [semester, setSemester] = useState<"First Semester" | "Second Semester">(
     "First Semester"
   );
   const [session, setSession] = useState("2025/2026");
+
+  const resolvedDepartment = (
+    departmentSelect === "Other" ? customDepartment : departmentSelect
+  ).trim();
 
   function resetAndClose() {
     setOpen(false);
@@ -33,11 +41,19 @@ export function CreateCourseModal() {
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setError(null);
+
+    if (!resolvedDepartment) {
+      setError("Please select or enter a department.");
+      return;
+    }
+
     setLoading(true);
 
     const formData = new FormData();
     formData.set("course_code", courseCode);
     formData.set("title", title);
+    formData.set("department", resolvedDepartment);
+    formData.set("level", level);
     formData.set("credit_units", creditUnits);
     formData.set("semester", semester);
     formData.set("session", session);
@@ -160,6 +176,63 @@ export function CreateCourseModal() {
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
               />
+
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div className="w-full space-y-1.5">
+                  <label
+                    htmlFor="course-department"
+                    className="block text-sm font-medium text-foreground"
+                  >
+                    Department
+                  </label>
+                  <select
+                    id="course-department"
+                    name="department"
+                    value={departmentSelect}
+                    onChange={(e) => setDepartmentSelect(e.target.value)}
+                    className="flex h-10 w-full rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground focus:border-brand-maroon focus:outline-none focus:ring-2 focus:ring-brand-maroon/20"
+                  >
+                    {DEPARTMENTS.map((dept) => (
+                      <option key={dept} value={dept}>
+                        {dept}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="w-full space-y-1.5">
+                  <label
+                    htmlFor="course-level"
+                    className="block text-sm font-medium text-foreground"
+                  >
+                    Level
+                  </label>
+                  <select
+                    id="course-level"
+                    name="level"
+                    value={level}
+                    onChange={(e) => setLevel(e.target.value)}
+                    className="flex h-10 w-full rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground focus:border-brand-maroon focus:outline-none focus:ring-2 focus:ring-brand-maroon/20"
+                  >
+                    {LEVELS.map((lvl) => (
+                      <option key={lvl} value={lvl}>
+                        {lvl}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              {departmentSelect === "Other" ? (
+                <Input
+                  label="Custom Department"
+                  name="custom_department"
+                  placeholder="Enter department name"
+                  required
+                  value={customDepartment}
+                  onChange={(e) => setCustomDepartment(e.target.value)}
+                />
+              ) : null}
 
               <div className="grid gap-3 sm:grid-cols-2">
                 <div className="w-full space-y-1.5">

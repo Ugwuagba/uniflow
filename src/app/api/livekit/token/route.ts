@@ -1,6 +1,8 @@
 import { NextResponse } from "next/server";
 import { AccessToken } from "livekit-server-sdk";
 import { resolveUserRole } from "@/lib/auth/roles";
+import { isUserCourseRepForCourse } from "@/lib/constants/academics";
+import { createAdminClient } from "@/lib/supabase/admin";
 import { createClient } from "@/lib/supabase/server";
 
 export async function POST(request: Request) {
@@ -34,11 +36,15 @@ export async function POST(request: Request) {
 
     const role = await resolveUserRole(supabase, user);
 
+    const dbClient = process.env.SUPABASE_SERVICE_ROLE_KEY
+      ? createAdminClient()
+      : supabase;
+
     const [{ data: course }, { data: enrollment }, { data: session }, { data: profile }] =
       await Promise.all([
-        supabase
+        dbClient
           .from("courses")
-          .select("id, lecturer_id, course_rep_id")
+          .select("id, lecturer_id, course_rep_id, department, level")
           .eq("id", courseId)
           .maybeSingle(),
         supabase
@@ -47,15 +53,15 @@ export async function POST(request: Request) {
           .eq("course_id", courseId)
           .eq("student_id", user.id)
           .maybeSingle(),
-        supabase
+        dbClient
           .from("live_sessions")
           .select("*")
           .eq("id", sessionId)
           .eq("course_id", courseId)
           .maybeSingle(),
-        supabase
+        dbClient
           .from("users")
-          .select("full_name")
+          .select("full_name, department, level")
           .eq("id", user.id)
           .maybeSingle(),
       ]);
@@ -67,9 +73,23 @@ export async function POST(request: Request) {
       );
     }
 
+    const meta = user.user_metadata ?? {};
     const isLecturer = course.lecturer_id === user.id || role === "admin";
-    const isMember =
-      isLecturer || course.course_rep_id === user.id || Boolean(enrollment);
+    const isCourseRep = isUserCourseRepForCourse(
+      {
+        id: user.id,
+        role,
+        department:
+          profile?.department ??
+          (typeof meta.department === "string" ? meta.department : null),
+        level:
+          profile?.level ??
+          (typeof meta.level === "string" ? meta.level : null),
+      },
+      course
+    );
+    const isHost = isLecturer || isCourseRep;
+    const isMember = isHost || Boolean(enrollment);
 
     if (!isMember) {
       return NextResponse.json(
@@ -92,7 +112,7 @@ export async function POST(request: Request) {
       );
     }
 
-    if (session.status !== "live" && !isLecturer) {
+    if (session.status !== "live" && !isHost) {
       return NextResponse.json(
         { error: "This live class has not started yet." },
         { status: 400 }
@@ -122,7 +142,9 @@ export async function POST(request: Request) {
 
     const accessToken = new AccessToken(apiKey, apiSecret, {
       identity: user.id,
-      name: `${fullName}${isLecturer ? " (Lecturer)" : ""}`,
+      name: `${fullName}${
+        isLecturer ? " (Lecturer)" : isCourseRep ? " (Course Rep)" : ""
+      }`,
       ttl: "4h",
     });
 
@@ -132,7 +154,7 @@ export async function POST(request: Request) {
       canPublish: true,
       canSubscribe: true,
       canPublishData: true,
-      roomAdmin: isLecturer,
+      roomAdmin: isHost,
     });
 
     const jwt = await accessToken.toJwt();

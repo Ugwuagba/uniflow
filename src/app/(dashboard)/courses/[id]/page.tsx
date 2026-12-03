@@ -22,11 +22,17 @@ import {
   CardTitle,
 } from "@/components/ui/Card";
 import { getDashboardPathForRole } from "@/lib/auth/roles";
+import {
+  formatRepRankLabel,
+  isUserCourseRepForCourse,
+  normalizeRepRank,
+} from "@/lib/constants/academics";
 import { requireCurrentUserContext } from "@/lib/courses/queries";
 import { createAdminClient } from "@/lib/supabase/admin";
 import type {
   CourseMessage,
   CourseResult,
+  RepRank,
   Submission,
   TextbookPayment,
   UserRole,
@@ -51,7 +57,11 @@ async function CourseWorkspaceContent({
   const { supabase, user } = await requireCurrentUserContext();
   const dashboardHref = getDashboardPathForRole(user.role);
 
-  const { data: course } = await supabase
+  const readClient = process.env.SUPABASE_SERVICE_ROLE_KEY
+    ? createAdminClient()
+    : supabase;
+
+  const { data: course } = await readClient
     .from("courses")
     .select("*")
     .eq("id", courseId)
@@ -83,9 +93,9 @@ async function CourseWorkspaceContent({
   }
 
   const isLecturer = course.lecturer_id === user.id || user.role === "admin";
-  const isCourseRep = course.course_rep_id === user.id;
+  const isCourseRep = isUserCourseRepForCourse(user, course);
 
-  const { data: myEnrollment } = await supabase
+  const { data: myEnrollment } = await readClient
     .from("enrollments")
     .select("id")
     .eq("course_id", course.id)
@@ -117,12 +127,19 @@ async function CourseWorkspaceContent({
     );
   }
 
-  const isLecturerUser = isLecturer || user.role === "lecturer";
-  const readClient = process.env.SUPABASE_SERVICE_ROLE_KEY
-    ? createAdminClient()
-    : supabase;
+  if (isCourseRep && !myEnrollment) {
+    await readClient.from("enrollments").upsert(
+      {
+        course_id: course.id,
+        student_id: user.id,
+      },
+      { onConflict: "course_id,student_id", ignoreDuplicates: true }
+    );
+  }
 
-  const batchesQuery = supabase
+  const isLecturerUser = isLecturer || user.role === "lecturer";
+
+  const batchesQuery = readClient
     .from("result_batches")
     .select("*")
     .eq("course_id", course.id)
@@ -149,14 +166,14 @@ async function CourseWorkspaceContent({
       .select("student_id, enrolled_at")
       .eq("course_id", course.id)
       .order("enrolled_at", { ascending: true }),
-    supabase
+    readClient
       .from("assignments")
       .select("*")
       .eq("course_id", course.id)
       .order("deadline_at", { ascending: true }),
     isLecturerUser
       ? Promise.resolve({ data: [] as CourseMessage[] })
-      : supabase
+      : readClient
           .from("course_messages")
           .select("*")
           .eq("course_id", course.id)
@@ -164,7 +181,7 @@ async function CourseWorkspaceContent({
           .limit(50),
     isLecturerUser
       ? Promise.resolve({ data: [] as CourseMessage[] })
-      : supabase
+      : readClient
           .from("course_messages")
           .select("*")
           .eq("course_id", course.id)
@@ -173,17 +190,17 @@ async function CourseWorkspaceContent({
     isLecturer
       ? batchesQuery
       : batchesQuery.eq("status", "published"),
-    supabase
+    readClient
       .from("textbooks")
       .select("*")
       .eq("course_id", course.id)
       .order("created_at", { ascending: false }),
-    supabase
+    readClient
       .from("live_sessions")
       .select("*")
       .eq("course_id", course.id)
       .order("scheduled_at", { ascending: false }),
-    supabase
+    readClient
       .from("broadcasts")
       .select("*")
       .eq("course_id", course.id)
@@ -193,18 +210,19 @@ async function CourseWorkspaceContent({
   const liveSessions = liveSessionsData ?? [];
   const rawBroadcasts = broadcastsData ?? [];
 
-  const canManageTextbooks = isLecturer || isCourseRep;
+  const canManageTextbooks = isCourseRep;
+  const canViewAllPaymentSummaries = isCourseRep || isLecturer;
   const textbooks = textbooksData ?? [];
   const textbookIds = textbooks.map((t) => t.id);
   let textbookPayments: TextbookPayment[] = [];
   if (textbookIds.length > 0) {
-    const paymentsQuery = supabase
+    const paymentsQuery = readClient
       .from("textbook_payments")
       .select("*")
       .in("textbook_id", textbookIds)
       .order("created_at", { ascending: false });
 
-    const { data: paymentsData } = canManageTextbooks
+    const { data: paymentsData } = canViewAllPaymentSummaries
       ? await paymentsQuery
       : await paymentsQuery.eq("student_id", user.id);
 
@@ -215,7 +233,7 @@ async function CourseWorkspaceContent({
   const batchIds = resultBatches.map((b) => b.id);
   let courseResults: CourseResult[] = [];
   if (batchIds.length > 0) {
-    const { data: resultsData } = await supabase
+    const { data: resultsData } = await readClient
       .from("course_results")
       .select("*")
       .in("batch_id", batchIds)
@@ -240,7 +258,7 @@ async function CourseWorkspaceContent({
 
   if (assignmentIds.length > 0) {
     if (isLecturer) {
-      const { data: allSubmissions } = await supabase
+      const { data: allSubmissions } = await readClient
         .from("submissions")
         .select("assignment_id")
         .in("assignment_id", assignmentIds);
@@ -265,13 +283,20 @@ async function CourseWorkspaceContent({
   const studentIds = (enrollmentRows ?? []).map((e) => e.student_id);
   const studentMap = new Map<
     string,
-    { full_name: string; matric_number: string | null; level: string | null }
+    {
+      full_name: string;
+      matric_number: string | null;
+      level: string | null;
+      department: string | null;
+      role: UserRole;
+      rep_rank: RepRank | null;
+    }
   >();
 
   if (studentIds.length > 0) {
     const { data: studentProfiles } = await readClient
       .from("users")
-      .select("id, full_name, matric_number, level")
+      .select("id, full_name, matric_number, level, department, role, rep_rank")
       .in("id", studentIds);
 
     (studentProfiles ?? []).forEach((student) => {
@@ -279,18 +304,35 @@ async function CourseWorkspaceContent({
         full_name: student.full_name,
         matric_number: student.matric_number,
         level: student.level,
+        department: student.department,
+        role: student.role,
+        rep_rank: normalizeRepRank(student.rep_rank),
       });
     });
   }
 
   const roster: RosterStudent[] = (enrollmentRows ?? []).map((row) => {
     const profile = studentMap.get(row.student_id);
+    const studentIsRep = profile
+      ? isUserCourseRepForCourse(
+          {
+            id: row.student_id,
+            role: profile.role,
+            department: profile.department,
+            level: profile.level,
+          },
+          course
+        )
+      : course.course_rep_id === row.student_id;
+
     return {
       id: row.student_id,
       fullName: profile?.full_name ?? "Enrolled Student",
       matricNumber: profile?.matric_number ?? null,
       level: profile?.level ?? null,
       enrolledAt: row.enrolled_at,
+      isCourseRep: studentIsRep,
+      repRank: studentIsRep ? (profile?.rep_rank ?? null) : null,
     };
   });
 
@@ -307,7 +349,7 @@ async function CourseWorkspaceContent({
     participantMap.set(student.id, {
       id: student.id,
       fullName: student.fullName,
-      role: course.course_rep_id === student.id ? "course_rep" : "student",
+      role: student.isCourseRep ? "course_rep" : "student",
     });
   });
 
@@ -395,6 +437,7 @@ async function CourseWorkspaceContent({
   });
 
   const canSeeJoinCode = isLecturer || isCourseRep;
+  const repBadgeLabel = isCourseRep ? formatRepRankLabel(user.repRank) : null;
 
   return (
     <div className="space-y-6">
@@ -414,6 +457,14 @@ async function CourseWorkspaceContent({
           <div className="space-y-2">
             <div className="flex flex-wrap items-center gap-2">
               <Badge variant="maroon">{course.course_code}</Badge>
+              {course.department && course.level ? (
+                <Badge variant="default">
+                  {course.department} &bull; {course.level}
+                </Badge>
+              ) : null}
+              {repBadgeLabel ? (
+                <Badge variant="maroon">{repBadgeLabel}</Badge>
+              ) : null}
               <Badge variant="default">
                 {course.credit_units}{" "}
                 {course.credit_units === 1 ? "Credit Unit" : "Credit Units"}
@@ -467,6 +518,7 @@ async function CourseWorkspaceContent({
         alreadyClaimedCourse={alreadyClaimedCourse}
         courseRepId={course.course_rep_id}
         isLecturer={isLecturerUser}
+        isCourseRep={isCourseRep}
         canManageCourseRep={isLecturer}
         canPinMessages={isLecturer || isCourseRep}
         canManageTextbooks={canManageTextbooks}

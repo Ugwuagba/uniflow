@@ -6,6 +6,10 @@ import { StatCard } from "@/components/courses/StatCard";
 import { Badge } from "@/components/ui/Badge";
 import { Card, CardContent } from "@/components/ui/Card";
 import {
+  formatRepRankLabel,
+  isUserCourseRepForCourse,
+} from "@/lib/constants/academics";
+import {
   getStudentDashboardData,
   requireCurrentUserContext,
 } from "@/lib/courses/queries";
@@ -32,7 +36,11 @@ export async function StudentOverviewView({
       <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
         <div className="space-y-1.5">
           <div className="flex flex-wrap items-center gap-2">
-            <Badge variant="maroon">{roleLabel}</Badge>
+            <Badge variant="maroon">
+              {user.role === "course_rep"
+                ? formatRepRankLabel(user.repRank)
+                : roleLabel}
+            </Badge>
             {user.matricNumber ? (
               <Badge variant="default" className="font-mono">
                 {user.matricNumber}
@@ -113,7 +121,7 @@ export async function StudentOverviewView({
               <CourseCard
                 key={course.id}
                 course={course}
-                showJoinCode={course.course_rep_id === user.id}
+                showJoinCode={isUserCourseRepForCourse(user, course)}
               />
             ))}
           </div>

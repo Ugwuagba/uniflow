@@ -1,7 +1,9 @@
 import { revalidatePath } from "next/cache";
 import { NextResponse } from "next/server";
 import { GoogleGenAI, Type, type Schema } from "@google/genai";
-import { sendCourseNotifications } from "@/lib/notifications/send";
+import { resolveUserRole } from "@/lib/auth/roles";
+import { isUserCourseRepForCourse } from "@/lib/constants/academics";
+import { notifyCourseRepsForCourse } from "@/lib/notifications/send";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { createClient } from "@/lib/supabase/server";
 
@@ -117,11 +119,21 @@ export async function POST(request: Request) {
       );
     }
 
-    const [{ data: course }, { data: enrollment }, { data: textbook }] =
+    const adminOrUserClient = process.env.SUPABASE_SERVICE_ROLE_KEY
+      ? createAdminClient()
+      : supabase;
+
+    const [role, { data: userProfile }, { data: course }, { data: enrollment }, { data: textbook }] =
       await Promise.all([
-        supabase
+        resolveUserRole(supabase, user),
+        adminOrUserClient
+          .from("users")
+          .select("department, level")
+          .eq("id", user.id)
+          .maybeSingle(),
+        adminOrUserClient
           .from("courses")
-          .select("id, course_rep_id, lecturer_id, course_code")
+          .select("id, course_rep_id, lecturer_id, course_code, department, level")
           .eq("id", courseId)
           .maybeSingle(),
         supabase
@@ -130,7 +142,7 @@ export async function POST(request: Request) {
           .eq("course_id", courseId)
           .eq("student_id", user.id)
           .maybeSingle(),
-        supabase
+        adminOrUserClient
           .from("textbooks")
           .select("id, title, price, course_id")
           .eq("id", textbookId)
@@ -139,7 +151,27 @@ export async function POST(request: Request) {
       ]);
 
     const isEnrolled =
-      Boolean(enrollment) || course?.course_rep_id === user.id;
+      Boolean(enrollment) ||
+      Boolean(
+        course &&
+          isUserCourseRepForCourse(
+            {
+              id: user.id,
+              role,
+              department:
+                userProfile?.department ??
+                (typeof user.user_metadata?.department === "string"
+                  ? user.user_metadata.department
+                  : null),
+              level:
+                userProfile?.level ??
+                (typeof user.user_metadata?.level === "string"
+                  ? user.user_metadata.level
+                  : null),
+            },
+            course
+          )
+      );
 
     if (!course || !isEnrolled) {
       return NextResponse.json(
@@ -193,10 +225,6 @@ export async function POST(request: Request) {
         { status: 500 }
       );
     }
-
-    const adminOrUserClient = process.env.SUPABASE_SERVICE_ROLE_KEY
-      ? createAdminClient()
-      : supabase;
 
     const { data: receiptBlob, error: downloadError } =
       await adminOrUserClient.storage
@@ -315,12 +343,9 @@ export async function POST(request: Request) {
       );
     }
 
-    const staffIds = [course.lecturer_id, course.course_rep_id].filter(
-      (id): id is string => Boolean(id)
-    );
-    await sendCourseNotifications({
+    await notifyCourseRepsForCourse({
       supabase,
-      userIds: staffIds,
+      courseId,
       title: `${course.course_code}: Textbook Receipt Uploaded`,
       message: `A student uploaded a payment receipt for ${textbook.title}.`,
       link: `/courses/${courseId}?tab=textbooks`,

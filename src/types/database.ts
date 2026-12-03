@@ -1,5 +1,7 @@
 export type UserRole = "student" | "lecturer" | "course_rep" | "admin";
 
+export type RepRank = "main" | "assistant";
+
 export type SubmissionStatus = "submitted" | "late" | "graded";
 
 export type ResultBatchStatus = "parsing" | "review" | "published";
@@ -21,6 +23,7 @@ export interface User {
   phone_whatsapp: string | null;
   matric_number: string | null;
   role: UserRole;
+  rep_rank: RepRank | null;
   department: string | null;
   level: string | null;
   created_at: string;
@@ -34,6 +37,8 @@ export interface Course {
   join_code: string;
   lecturer_id: string;
   course_rep_id: string | null;
+  department: string | null;
+  level: string | null;
   semester: string;
   session: string;
   created_at: string;
@@ -186,8 +191,9 @@ export type Database = {
       users: {
         Row: TableRow<User>;
         Insert: TableRow<
-          Omit<User, "created_at" | "phone_whatsapp" | "matric_number" | "department" | "level" | "role"> & {
+          Omit<User, "created_at" | "phone_whatsapp" | "matric_number" | "department" | "level" | "role" | "rep_rank"> & {
             role?: UserRole;
+            rep_rank?: RepRank | null;
             phone_whatsapp?: string | null;
             matric_number?: string | null;
             department?: string | null;
@@ -201,9 +207,11 @@ export type Database = {
       courses: {
         Row: TableRow<Course>;
         Insert: TableRow<
-          Omit<Course, "id" | "created_at" | "course_rep_id"> & {
+          Omit<Course, "id" | "created_at" | "course_rep_id" | "department" | "level"> & {
             id?: string;
             course_rep_id?: string | null;
+            department?: string | null;
+            level?: string | null;
             created_at?: string;
           }
         >;

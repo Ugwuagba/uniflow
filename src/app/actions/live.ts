@@ -2,7 +2,9 @@
 
 import { revalidatePath } from "next/cache";
 import { resolveUserRole } from "@/lib/auth/roles";
+import { isUserCourseRepForCourse } from "@/lib/constants/academics";
 import { notifyEnrolledCourseStudents } from "@/lib/notifications/send";
+import { createAdminClient } from "@/lib/supabase/admin";
 import { createClient } from "@/lib/supabase/server";
 import type { LiveSession } from "@/types/database";
 
@@ -12,7 +14,14 @@ export interface LiveActionResult<T = undefined> {
   data?: T;
 }
 
-async function authorizeCourseLecturer(courseId: string) {
+function getPrivilegedClientOrNull() {
+  if (!process.env.SUPABASE_SERVICE_ROLE_KEY) {
+    return null;
+  }
+  return createAdminClient();
+}
+
+async function authorizeCourseHost(courseId: string) {
   const supabase = await createClient();
   const {
     data: { user },
@@ -22,28 +31,53 @@ async function authorizeCourseLecturer(courseId: string) {
     return { ok: false as const, error: "You must be signed in." };
   }
 
-  const role = await resolveUserRole(supabase, user);
-  if (role !== "lecturer" && role !== "admin") {
+  const dbClient = getPrivilegedClientOrNull() ?? supabase;
+  const [role, { data: userProfile }, { data: course }] = await Promise.all([
+    resolveUserRole(supabase, user),
+    dbClient
+      .from("users")
+      .select("department, level")
+      .eq("id", user.id)
+      .maybeSingle(),
+    dbClient
+      .from("courses")
+      .select("id, lecturer_id, course_rep_id, course_code, title, department, level")
+      .eq("id", courseId)
+      .maybeSingle(),
+  ]);
+
+  if (!course) {
     return {
       ok: false as const,
-      error: "Only lecturers can schedule or host live classes.",
+      error: "Course not found.",
     };
   }
 
-  const { data: course } = await supabase
-    .from("courses")
-    .select("id, lecturer_id, course_code, title")
-    .eq("id", courseId)
-    .maybeSingle();
+  const meta = user.user_metadata ?? {};
+  const isLecturer = course.lecturer_id === user.id || role === "admin";
+  const isCourseRep = isUserCourseRepForCourse(
+    {
+      id: user.id,
+      role,
+      department:
+        userProfile?.department ??
+        (typeof meta.department === "string" ? meta.department : null),
+      level:
+        userProfile?.level ??
+        (typeof meta.level === "string" ? meta.level : null),
+    },
+    course
+  );
 
-  if (!course || (course.lecturer_id !== user.id && role !== "admin")) {
+  if (!isLecturer && !isCourseRep) {
     return {
       ok: false as const,
-      error: "You do not have permission to manage live sessions for this course.",
+      error:
+        "Only the course lecturer or Course Rep can schedule or host live classes.",
     };
   }
 
-  return { ok: true as const, supabase, user, course };
+  return { ok: true as const, supabase, dbClient, user, course };
 }
 
 async function notifyEnrolledStudents(
@@ -68,7 +102,7 @@ export async function scheduleLiveSession(
   courseId: string,
   formData: FormData
 ): Promise<LiveActionResult<LiveSession>> {
-  const auth = await authorizeCourseLecturer(courseId);
+  const auth = await authorizeCourseHost(courseId);
   if (!auth.ok) {
     return { ok: false, error: auth.error };
   }
@@ -87,7 +121,7 @@ export async function scheduleLiveSession(
 
   const livekitRoomId = `uniflow-${courseId.slice(0, 8)}-${Date.now()}`;
 
-  const { data, error } = await auth.supabase
+  const { data, error } = await auth.dbClient
     .from("live_sessions")
     .insert({
       course_id: courseId,
@@ -125,7 +159,7 @@ export async function startLiveSessionNow(
   courseId: string,
   title?: string
 ): Promise<LiveActionResult<LiveSession>> {
-  const auth = await authorizeCourseLecturer(courseId);
+  const auth = await authorizeCourseHost(courseId);
   if (!auth.ok) {
     return { ok: false, error: auth.error };
   }
@@ -134,7 +168,7 @@ export async function startLiveSessionNow(
     title?.trim() || `${auth.course.course_code} Live Lecture`;
   const livekitRoomId = `uniflow-${courseId.slice(0, 8)}-${Date.now()}`;
 
-  const { data, error } = await auth.supabase
+  const { data, error } = await auth.dbClient
     .from("live_sessions")
     .insert({
       course_id: courseId,
@@ -173,12 +207,12 @@ export async function updateLiveSessionStatus(
   courseId: string,
   status: "live" | "ended"
 ): Promise<LiveActionResult<LiveSession>> {
-  const auth = await authorizeCourseLecturer(courseId);
+  const auth = await authorizeCourseHost(courseId);
   if (!auth.ok) {
     return { ok: false, error: auth.error };
   }
 
-  const { data, error } = await auth.supabase
+  const { data, error } = await auth.dbClient
     .from("live_sessions")
     .update({ status })
     .eq("id", sessionId)
@@ -213,12 +247,12 @@ export async function deleteLiveSession(
   sessionId: string,
   courseId: string
 ): Promise<LiveActionResult> {
-  const auth = await authorizeCourseLecturer(courseId);
+  const auth = await authorizeCourseHost(courseId);
   if (!auth.ok) {
     return { ok: false, error: auth.error };
   }
 
-  const { error } = await auth.supabase
+  const { error } = await auth.dbClient
     .from("live_sessions")
     .delete()
     .eq("id", sessionId)

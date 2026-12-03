@@ -2,6 +2,7 @@ import { revalidatePath } from "next/cache";
 import { NextResponse } from "next/server";
 import { Resend } from "resend";
 import { resolveUserRole } from "@/lib/auth/roles";
+import { isUserCourseRepForCourse } from "@/lib/constants/academics";
 import {
   getBroadcastQueue,
   type BroadcastJobData,
@@ -94,12 +95,20 @@ export async function POST(request: Request) {
       );
     }
 
-    const role = await resolveUserRole(supabase, user);
-    const { data: course } = await supabase
-      .from("courses")
-      .select("id, course_code, title, lecturer_id, course_rep_id")
-      .eq("id", courseId)
-      .maybeSingle();
+    const dbClient = getPrivilegedClientOrNull() ?? supabase;
+    const [role, { data: userProfile }, { data: course }] = await Promise.all([
+      resolveUserRole(supabase, user),
+      dbClient
+        .from("users")
+        .select("department, level")
+        .eq("id", user.id)
+        .maybeSingle(),
+      dbClient
+        .from("courses")
+        .select("id, course_code, title, lecturer_id, course_rep_id, department, level")
+        .eq("id", courseId)
+        .maybeSingle(),
+    ]);
 
     if (!course) {
       return NextResponse.json(
@@ -108,22 +117,35 @@ export async function POST(request: Request) {
       );
     }
 
+    const meta = user.user_metadata ?? {};
+    const isCourseRep = isUserCourseRepForCourse(
+      {
+        id: user.id,
+        role,
+        department:
+          userProfile?.department ??
+          (typeof meta.department === "string" ? meta.department : null),
+        level:
+          userProfile?.level ??
+          (typeof meta.level === "string" ? meta.level : null),
+      },
+      course
+    );
+
     const isStaff =
-      course.lecturer_id === user.id ||
-      course.course_rep_id === user.id ||
-      role === "admin";
+      course.lecturer_id === user.id || isCourseRep || role === "admin";
 
     if (!isStaff) {
       return NextResponse.json(
         {
           error:
-            "Only the course lecturer or assigned course rep can send broadcasts.",
+            "Only the course lecturer or Course Rep can send broadcasts.",
         },
         { status: 403 }
       );
     }
 
-    const { data: broadcast, error: broadcastError } = await supabase
+    const { data: broadcast, error: broadcastError } = await dbClient
       .from("broadcasts")
       .insert({
         course_id: courseId,
@@ -141,8 +163,6 @@ export async function POST(request: Request) {
         { status: 500 }
       );
     }
-
-    const dbClient = getPrivilegedClientOrNull() ?? supabase;
 
     const { data: enrollments } = await dbClient
       .from("enrollments")

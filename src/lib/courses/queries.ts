@@ -1,7 +1,14 @@
 import { redirect } from "next/navigation";
 import { connection } from "next/server";
 import { normalizeUserRole } from "@/lib/auth/roles";
+import { syncUserProfileFromAuth } from "@/lib/auth/sync-profile";
+import {
+  matchesCourseDepartmentLevel,
+  normalizeRepRank,
+  type RepRank,
+} from "@/lib/constants/academics";
 import { calculateGpa, getAcademicStanding } from "@/lib/results/gpa";
+import { createAdminClient } from "@/lib/supabase/admin";
 import { createClient } from "@/lib/supabase/server";
 import type { Course, UserRole } from "@/types/database";
 
@@ -10,6 +17,7 @@ export interface CurrentUserContext {
   fullName: string;
   email: string;
   role: UserRole;
+  repRank: RepRank | null;
   department: string;
   matricNumber: string | null;
   level: string | null;
@@ -37,16 +45,41 @@ export async function requireCurrentUserContext(): Promise<{
     redirect("/login");
   }
 
-  const { data: profile } = await supabase
+  let { data: profile } = await supabase
     .from("users")
-    .select("full_name, email, role, department, matric_number, level")
+    .select("full_name, email, role, rep_rank, department, matric_number, level")
     .eq("id", authUser.id)
     .maybeSingle();
 
   const metadata = authUser.user_metadata ?? {};
+  const needsProfileSync =
+    !profile ||
+    (!profile.department && typeof metadata.department === "string") ||
+    (!profile.level && typeof metadata.level === "string") ||
+    (profile.role === "course_rep" &&
+      !profile.rep_rank &&
+      typeof metadata.rep_rank === "string");
+
+  if (needsProfileSync) {
+    await syncUserProfileFromAuth(supabase, authUser);
+    const refreshed = await supabase
+      .from("users")
+      .select("full_name, email, role, rep_rank, department, matric_number, level")
+      .eq("id", authUser.id)
+      .maybeSingle();
+    profile = refreshed.data;
+  }
+
   const role = normalizeUserRole(
     profile?.role ?? (typeof metadata.role === "string" ? metadata.role : null)
   );
+  const repRank =
+    role === "course_rep"
+      ? normalizeRepRank(
+          profile?.rep_rank ??
+            (typeof metadata.rep_rank === "string" ? metadata.rep_rank : null)
+        )
+      : null;
 
   return {
     supabase,
@@ -59,6 +92,7 @@ export async function requireCurrentUserContext(): Promise<{
         "UniFlow User",
       email: profile?.email ?? authUser.email ?? "",
       role,
+      repRank,
       department:
         profile?.department ??
         (typeof metadata.department === "string" ? metadata.department : null) ??
@@ -143,22 +177,76 @@ export async function getStudentDashboardData(
   userId: string
 ) {
   await connection();
-  const [{ data: enrollmentRows }, { data: repCourses }, { data: gpaRows }] =
-    await Promise.all([
-      supabase
+  const dbClient = process.env.SUPABASE_SERVICE_ROLE_KEY
+    ? createAdminClient()
+    : supabase;
+
+  const [
+    { data: userProfile },
+    { data: enrollmentRows },
+    { data: repCourses },
+    { data: gpaRows },
+  ] = await Promise.all([
+    dbClient
+      .from("users")
+      .select("role, department, level")
+      .eq("id", userId)
+      .maybeSingle(),
+    supabase
+      .from("enrollments")
+      .select("course_id")
+      .eq("student_id", userId),
+    supabase
+      .from("courses")
+      .select("*")
+      .eq("course_rep_id", userId)
+      .order("created_at", { ascending: false }),
+    supabase
+      .from("student_gpa_records")
+      .select("credit_units, grade_point")
+      .eq("student_id", userId),
+  ]);
+
+  const enrolledIdSet = new Set((enrollmentRows ?? []).map((row) => row.course_id));
+  let deptLevelCourseIds: string[] = [];
+
+  if (
+    userProfile?.role === "course_rep" &&
+    userProfile.department &&
+    userProfile.level
+  ) {
+    const { data: candidateCourses } = await dbClient
+      .from("courses")
+      .select("id, department, level")
+      .order("created_at", { ascending: false });
+
+    const matchedCourses = (candidateCourses ?? []).filter((course) =>
+      matchesCourseDepartmentLevel(
+        userProfile.department,
+        userProfile.level,
+        course.department,
+        course.level
+      )
+    );
+
+    deptLevelCourseIds = matchedCourses.map((c) => c.id);
+
+    const missingEnrollments = deptLevelCourseIds
+      .filter((courseId) => !enrolledIdSet.has(courseId))
+      .map((courseId) => ({
+        course_id: courseId,
+        student_id: userId,
+      }));
+
+    if (missingEnrollments.length > 0) {
+      await dbClient
         .from("enrollments")
-        .select("course_id")
-        .eq("student_id", userId),
-      supabase
-        .from("courses")
-        .select("*")
-        .eq("course_rep_id", userId)
-        .order("created_at", { ascending: false }),
-      supabase
-        .from("student_gpa_records")
-        .select("credit_units, grade_point")
-        .eq("student_id", userId),
-    ]);
+        .upsert(missingEnrollments, {
+          onConflict: "course_id,student_id",
+          ignoreDuplicates: true,
+        });
+    }
+  }
 
   const gpaRecords = gpaRows ?? [];
   const gpaSummary = calculateGpa(gpaRecords);
@@ -166,9 +254,13 @@ export async function getStudentDashboardData(
   const cgpaStanding =
     cgpa !== null ? getAcademicStanding(cgpa).label : null;
 
-  const enrolledIds = (enrollmentRows ?? []).map((row) => row.course_id);
+  const enrolledIds = Array.from(enrolledIdSet);
   const allCourseIds = Array.from(
-    new Set([...enrolledIds, ...(repCourses ?? []).map((c) => c.id)])
+    new Set([
+      ...enrolledIds,
+      ...(repCourses ?? []).map((c) => c.id),
+      ...deptLevelCourseIds,
+    ])
   );
 
   if (allCourseIds.length === 0) {
@@ -186,16 +278,16 @@ export async function getStudentDashboardData(
     { data: upcomingAssignments },
     { data: studentSubmissions },
   ] = await Promise.all([
-    supabase
+    dbClient
       .from("courses")
       .select("*")
       .in("id", allCourseIds)
       .order("created_at", { ascending: false }),
-    supabase
+    dbClient
       .from("enrollments")
       .select("course_id")
       .in("course_id", allCourseIds),
-    supabase
+    dbClient
       .from("assignments")
       .select("id")
       .in("course_id", allCourseIds)

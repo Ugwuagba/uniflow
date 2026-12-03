@@ -37,6 +37,7 @@ import type { Assignment, Submission } from "@/types/database";
 export interface AssignmentsTabProps {
   courseId: string;
   isLecturer: boolean;
+  isCourseRep?: boolean;
   totalEnrolled: number;
   assignments: Assignment[];
   submissionCounts: Record<string, number>;
@@ -96,11 +97,13 @@ function formatDeadlineDate(iso: string): string {
 export function AssignmentsTab({
   courseId,
   isLecturer,
+  isCourseRep = false,
   totalEnrolled,
   assignments,
   submissionCounts,
   mySubmissions,
 }: AssignmentsTabProps) {
+  const canCreateAssignment = isLecturer || isCourseRep;
   const router = useRouter();
   const [nowMs, setNowMs] = useState<number | null>(null);
   const [activeAssignment, setActiveAssignment] = useState<Assignment | null>(
@@ -169,12 +172,14 @@ export function AssignmentsTab({
           </h2>
           <p className="text-sm text-muted">
             {isLecturer
-              ? "Create assignments, track submission progress, and enforce cutoffs."
+              ? "Create assignments, track submission progress, and grade defense videos."
+              : isCourseRep
+              ? "Post class assignments or submit your own reports and defense videos."
               : "Upload PDF/DOCX reports, scan handwritten notes, or attach 2-minute defense videos."}
           </p>
         </div>
 
-        {isLecturer ? <CreateAssignmentModal courseId={courseId} /> : null}
+        {canCreateAssignment ? <CreateAssignmentModal courseId={courseId} /> : null}
       </div>
 
       {actionError ? (
@@ -197,9 +202,9 @@ export function AssignmentsTab({
               No assignments posted yet
             </h3>
             <p className="mt-1 max-w-sm text-sm text-muted">
-              {isLecturer
+              {canCreateAssignment
                 ? 'Click "Create Assignment" to publish your first task or 2-minute video defense.'
-                : "Your lecturer hasn't posted any assignments for this course yet."}
+                : "Your lecturer or course rep hasn't posted any assignments for this course yet."}
             </p>
           </CardContent>
         </Card>

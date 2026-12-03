@@ -4,7 +4,9 @@ import { ArrowRight, BookMarked, Info } from "lucide-react";
 import { Badge } from "@/components/ui/Badge";
 import { buttonVariants } from "@/components/ui/Button";
 import { Card, CardContent } from "@/components/ui/Card";
+import { isUserCourseRepForCourse } from "@/lib/constants/academics";
 import { requireCurrentUserContext } from "@/lib/courses/queries";
+import { createAdminClient } from "@/lib/supabase/admin";
 import type { Course, TextbookPayment } from "@/types/database";
 
 function formatNaira(amount: number): string {
@@ -18,18 +20,23 @@ function formatNaira(amount: number): string {
 
 async function CourseRepTextbooksContent() {
   const { supabase, user } = await requireCurrentUserContext();
+  const dbClient = process.env.SUPABASE_SERVICE_ROLE_KEY
+    ? createAdminClient()
+    : supabase;
 
-  const { data: assignedCoursesData } = await supabase
+  const { data: allCoursesData } = await dbClient
     .from("courses")
     .select("*")
-    .eq("course_rep_id", user.id)
     .order("created_at", { ascending: false });
 
-  const assignedCourses = assignedCoursesData ?? [];
-  let isFallbackEnrolled = false;
-  let targetCourses: Course[] = assignedCourses;
+  const repCourses = (allCoursesData ?? []).filter((course) =>
+    isUserCourseRepForCourse(user, course)
+  );
 
-  if (assignedCourses.length === 0) {
+  let isFallbackEnrolled = false;
+  let targetCourses: Course[] = repCourses;
+
+  if (repCourses.length === 0) {
     isFallbackEnrolled = true;
     const { data: enrollments } = await supabase
       .from("enrollments")
@@ -38,7 +45,7 @@ async function CourseRepTextbooksContent() {
 
     const enrolledIds = (enrollments ?? []).map((e) => e.course_id);
     if (enrolledIds.length > 0) {
-      const { data: enrolledCourses } = await supabase
+      const { data: enrolledCourses } = await dbClient
         .from("courses")
         .select("*")
         .in("id", enrolledIds)
@@ -52,7 +59,7 @@ async function CourseRepTextbooksContent() {
 
   const { data: textbooksData } =
     courseIds.length > 0
-      ? await supabase
+      ? await dbClient
           .from("textbooks")
           .select("*")
           .in("course_id", courseIds)
@@ -64,7 +71,7 @@ async function CourseRepTextbooksContent() {
 
   let payments: TextbookPayment[] = [];
   if (textbookIds.length > 0) {
-    const { data: paymentsData } = await supabase
+    const { data: paymentsData } = await dbClient
       .from("textbook_payments")
       .select("*")
       .in("textbook_id", textbookIds);
@@ -108,10 +115,9 @@ async function CourseRepTextbooksContent() {
         <div className="flex items-start gap-2.5 rounded-xl border border-brand-border bg-brand-tint/60 p-4 text-xs text-brand-maroon">
           <Info className="mt-0.5 h-4 w-4 shrink-0" />
           <span>
-            You haven&apos;t been assigned as Course Rep on a specific course
-            yet. Showing textbooks from your enrolled courses &mdash; ask your
-            lecturer to click <strong>Set as Course Rep</strong> in the course
-            roster to unlock full ledger management.
+            No courses currently match your department ({user.department}) and
+            level ({user.level ?? "Unset"}). Showing textbooks from your enrolled
+            courses.
           </span>
         </div>
       ) : null}

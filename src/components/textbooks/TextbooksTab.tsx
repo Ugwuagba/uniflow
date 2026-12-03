@@ -38,6 +38,7 @@ export interface TextbooksTabProps {
   courseId: string;
   courseCode: string;
   canManageTextbooks: boolean;
+  isLecturer?: boolean;
   textbooks: Textbook[];
   payments: TextbookPayment[];
 }
@@ -87,6 +88,7 @@ export function TextbooksTab({
   courseId,
   courseCode,
   canManageTextbooks,
+  isLecturer = false,
   textbooks,
   payments,
 }: TextbooksTabProps) {
@@ -191,7 +193,9 @@ export function TextbooksTab({
           </h2>
           <p className="text-sm text-muted">
             {canManageTextbooks
-              ? "Publish textbook prices, bank details, and monitor AI-audited payment counts."
+              ? "Publish textbook prices, bank details, and verify AI-audited payment receipts."
+              : isLecturer
+              ? "Read-only summary of textbooks listed by your Course Reps and student payment counts."
               : "Transfer to the listed account and upload your receipt screenshot for instant AI verification."}
           </p>
         </div>
@@ -223,7 +227,9 @@ export function TextbooksTab({
             <p className="mt-1 max-w-sm text-sm text-muted">
               {canManageTextbooks
                 ? 'Click "Add Textbook" to list a course manual and bank transfer details.'
-                : "Your course rep or lecturer has not posted any textbooks for this course yet."}
+                : isLecturer
+                ? "Your department Course Reps have not listed any textbooks for this course yet."
+                : "Your Course Rep has not posted any textbooks for this course yet."}
             </p>
           </CardContent>
         </Card>
@@ -248,8 +254,10 @@ export function TextbooksTab({
                       <Badge variant="maroon" className="text-sm font-bold">
                         {formatNaira(Number(book.price))}
                       </Badge>
-                      {!canManageTextbooks
+                      {!canManageTextbooks && !isLecturer
                         ? getStudentPaymentBadge(myPayment)
+                        : isLecturer
+                        ? <Badge variant="default">Read-Only Summary</Badge>
                         : null}
                     </div>
                     <CardTitle className="pt-2">{book.title}</CardTitle>
@@ -265,7 +273,7 @@ export function TextbooksTab({
                       </p>
                     </div>
 
-                    {canManageTextbooks ? (
+                    {canManageTextbooks || isLecturer ? (
                       <div className="flex flex-wrap gap-2">
                         <Badge variant="warning">
                           Pending: {staffCounts.pending}
@@ -335,6 +343,10 @@ export function TextbooksTab({
                         )}
                       </Button>
                     </>
+                  ) : isLecturer ? (
+                    <span className="text-xs text-muted">
+                      Managed by Department &amp; Level Course Reps
+                    </span>
                   ) : (
                     <>
                       <Button

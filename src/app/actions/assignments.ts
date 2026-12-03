@@ -2,6 +2,7 @@
 
 import { revalidatePath } from "next/cache";
 import { resolveUserRole } from "@/lib/auth/roles";
+import { isUserCourseRepForCourse } from "@/lib/constants/academics";
 import {
   notifyEnrolledCourseStudents,
   sendCourseNotifications,
@@ -26,7 +27,7 @@ function getPrivilegedClientOrNull() {
 }
 
 /**
- * Lecturer / Admin: creates an assignment for a course they manage.
+ * Lecturer, Course Rep (matching department + level), or Admin: creates an assignment for a course.
  */
 export async function createAssignment(
   courseId: string,
@@ -41,25 +42,45 @@ export async function createAssignment(
     return { ok: false, error: "You must be signed in." };
   }
 
-  const role = await resolveUserRole(supabase, user);
-  if (role !== "lecturer" && role !== "admin") {
-    return { ok: false, error: "Only lecturers can create assignments." };
-  }
-
-  const { data: course } = await supabase
-    .from("courses")
-    .select("id, lecturer_id, course_code")
-    .eq("id", courseId)
-    .maybeSingle();
+  const dbClient = getPrivilegedClientOrNull() ?? supabase;
+  const [role, { data: userProfile }, { data: course }] = await Promise.all([
+    resolveUserRole(supabase, user),
+    dbClient
+      .from("users")
+      .select("department, level")
+      .eq("id", user.id)
+      .maybeSingle(),
+    dbClient
+      .from("courses")
+      .select("id, lecturer_id, course_rep_id, course_code, department, level")
+      .eq("id", courseId)
+      .maybeSingle(),
+  ]);
 
   if (!course) {
     return { ok: false, error: "Course not found." };
   }
 
-  if (course.lecturer_id !== user.id && role !== "admin") {
+  const meta = user.user_metadata ?? {};
+  const isLecturer = course.lecturer_id === user.id || role === "admin";
+  const isCourseRep = isUserCourseRepForCourse(
+    {
+      id: user.id,
+      role,
+      department:
+        userProfile?.department ??
+        (typeof meta.department === "string" ? meta.department : null),
+      level:
+        userProfile?.level ??
+        (typeof meta.level === "string" ? meta.level : null),
+    },
+    course
+  );
+
+  if (!isLecturer && !isCourseRep) {
     return {
       ok: false,
-      error: "You do not have permission to add assignments to this course.",
+      error: "Only the course lecturer or Course Rep can create assignments.",
     };
   }
 
@@ -82,7 +103,7 @@ export async function createAssignment(
     return { ok: false, error: "Please select a valid submission deadline." };
   }
 
-  const { data, error } = await supabase
+  const { data, error } = await dbClient
     .from("assignments")
     .insert({
       course_id: courseId,
@@ -192,21 +213,46 @@ export async function submitAssignment(
     return { ok: false, error: "You must be signed in to submit work." };
   }
 
-  const [{ data: course }, { data: enrollment }] = await Promise.all([
-    supabase
-      .from("courses")
-      .select("id, course_rep_id, lecturer_id, course_code")
-      .eq("id", input.courseId)
-      .maybeSingle(),
-    supabase
-      .from("enrollments")
-      .select("id")
-      .eq("course_id", input.courseId)
-      .eq("student_id", user.id)
-      .maybeSingle(),
-  ]);
+  const dbClient = getPrivilegedClientOrNull() ?? supabase;
+  const [role, { data: userProfile }, { data: course }, { data: enrollment }] =
+    await Promise.all([
+      resolveUserRole(supabase, user),
+      dbClient
+        .from("users")
+        .select("department, level")
+        .eq("id", user.id)
+        .maybeSingle(),
+      dbClient
+        .from("courses")
+        .select("id, course_rep_id, lecturer_id, course_code, department, level")
+        .eq("id", input.courseId)
+        .maybeSingle(),
+      supabase
+        .from("enrollments")
+        .select("id")
+        .eq("course_id", input.courseId)
+        .eq("student_id", user.id)
+        .maybeSingle(),
+    ]);
 
-  const isEnrolled = Boolean(enrollment) || course?.course_rep_id === user.id;
+  const meta = user.user_metadata ?? {};
+  const isCourseRep = Boolean(
+    course &&
+      isUserCourseRepForCourse(
+        {
+          id: user.id,
+          role,
+          department:
+            userProfile?.department ??
+            (typeof meta.department === "string" ? meta.department : null),
+          level:
+            userProfile?.level ??
+            (typeof meta.level === "string" ? meta.level : null),
+        },
+        course
+      )
+  );
+  const isEnrolled = Boolean(enrollment) || isCourseRep;
   if (!course || !isEnrolled) {
     return {
       ok: false,

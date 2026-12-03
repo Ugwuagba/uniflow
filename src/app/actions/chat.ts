@@ -1,6 +1,8 @@
 "use server";
 
 import { resolveUserRole } from "@/lib/auth/roles";
+import { isUserCourseRepForCourse } from "@/lib/constants/academics";
+import { createAdminClient } from "@/lib/supabase/admin";
 import { createClient } from "@/lib/supabase/server";
 import type { CourseMessage, UserRole } from "@/types/database";
 
@@ -27,28 +29,50 @@ async function authorizeCourseMember(courseId: string) {
     return { ok: false as const, error: "You must be signed in." };
   }
 
-  const role = await resolveUserRole(supabase, user);
+  const dbClient = process.env.SUPABASE_SERVICE_ROLE_KEY
+    ? createAdminClient()
+    : supabase;
 
-  const [{ data: course }, { data: enrollment }] = await Promise.all([
-    supabase
-      .from("courses")
-      .select("id, lecturer_id, course_rep_id")
-      .eq("id", courseId)
-      .maybeSingle(),
-    supabase
-      .from("enrollments")
-      .select("id")
-      .eq("course_id", courseId)
-      .eq("student_id", user.id)
-      .maybeSingle(),
-  ]);
+  const [role, { data: userProfile }, { data: course }, { data: enrollment }] =
+    await Promise.all([
+      resolveUserRole(supabase, user),
+      dbClient
+        .from("users")
+        .select("department, level")
+        .eq("id", user.id)
+        .maybeSingle(),
+      dbClient
+        .from("courses")
+        .select("id, lecturer_id, course_rep_id, department, level")
+        .eq("id", courseId)
+        .maybeSingle(),
+      supabase
+        .from("enrollments")
+        .select("id")
+        .eq("course_id", courseId)
+        .eq("student_id", user.id)
+        .maybeSingle(),
+    ]);
 
   if (!course) {
     return { ok: false as const, error: "Course not found." };
   }
 
+  const meta = user.user_metadata ?? {};
   const isLecturer = course.lecturer_id === user.id || role === "admin";
-  const isCourseRep = course.course_rep_id === user.id;
+  const isCourseRep = isUserCourseRepForCourse(
+    {
+      id: user.id,
+      role,
+      department:
+        userProfile?.department ??
+        (typeof meta.department === "string" ? meta.department : null),
+      level:
+        userProfile?.level ??
+        (typeof meta.level === "string" ? meta.level : null),
+    },
+    course
+  );
   const isMember = isLecturer || isCourseRep || Boolean(enrollment);
 
   if (!isMember) {
@@ -61,6 +85,7 @@ async function authorizeCourseMember(courseId: string) {
   return {
     ok: true as const,
     supabase,
+    dbClient,
     user,
     role,
     course,
@@ -130,7 +155,7 @@ export async function sendCourseMessage(
   const resolvedSenderRole: UserRole =
     auth.course.lecturer_id === auth.user.id
       ? "lecturer"
-      : auth.course.course_rep_id === auth.user.id
+      : auth.isCourseRep
       ? "course_rep"
       : (profile?.role ?? auth.role);
 
@@ -170,7 +195,7 @@ export async function togglePinMessage(
     };
   }
 
-  const { data, error } = await auth.supabase
+  const { data, error } = await auth.dbClient
     .from("course_messages")
     .update({ is_pinned: isPinned })
     .eq("id", messageId)
