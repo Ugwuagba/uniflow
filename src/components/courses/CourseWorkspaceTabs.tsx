@@ -10,6 +10,7 @@ import {
   FileText,
   FileVideo,
   Loader2,
+  Megaphone,
   MessageSquare,
   Radio,
   Users,
@@ -64,6 +65,7 @@ export interface CourseWorkspaceTabsProps {
   studentLevel: string | null;
   alreadyClaimedCourse: boolean;
   courseRepId: string | null;
+  isLecturer?: boolean;
   canManageCourseRep: boolean;
   canPinMessages: boolean;
   canManageTextbooks: boolean;
@@ -130,6 +132,7 @@ export function CourseWorkspaceTabs({
   studentLevel,
   alreadyClaimedCourse,
   courseRepId,
+  isLecturer,
   canManageCourseRep,
   canPinMessages,
   canManageTextbooks,
@@ -148,6 +151,7 @@ export function CourseWorkspaceTabs({
   liveSessions,
   broadcasts,
 }: CourseWorkspaceTabsProps) {
+  const resolvedIsLecturer = isLecturer ?? canManageCourseRep;
   const router = useRouter();
   const searchParams = useSearchParams();
   const urlTab = searchParams.get("tab") ?? initialTab;
@@ -215,7 +219,13 @@ export function CourseWorkspaceTabs({
           className="flex min-w-max items-center gap-1"
         >
           {TABS.map((tab) => {
-            const Icon = tab.icon;
+            const isChatTab = tab.id === "chat";
+            const Icon =
+              isChatTab && resolvedIsLecturer ? Megaphone : tab.icon;
+            const label =
+              isChatTab && resolvedIsLecturer
+                ? "Urgent Broadcasts"
+                : tab.label;
             const active = activeTab === tab.id;
             return (
               <button
@@ -232,7 +242,7 @@ export function CourseWorkspaceTabs({
                 )}
               >
                 <Icon className="h-4 w-4" />
-                <span>{tab.label}</span>
+                <span>{label}</span>
               </button>
             );
           })}
@@ -398,6 +408,7 @@ export function CourseWorkspaceTabs({
           key={courseId}
           courseId={courseId}
           currentUserId={currentUserId}
+          isLecturer={resolvedIsLecturer}
           canPin={canPinMessages}
           canDeleteAny={canManageCourseRep}
           initialMessages={initialMessages}

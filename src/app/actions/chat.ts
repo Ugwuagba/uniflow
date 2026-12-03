@@ -81,6 +81,17 @@ export async function sendCourseMessage(
     return { ok: false, error: auth.error };
   }
 
+  if (
+    auth.role === "lecturer" ||
+    auth.course.lecturer_id === auth.user.id
+  ) {
+    return {
+      ok: false,
+      error:
+        "Course Discussion is restricted to students and course reps. Use Urgent Broadcasts instead.",
+    };
+  }
+
   const trimmed = content.trim();
   if (!trimmed) {
     return { ok: false, error: "Message cannot be empty." };

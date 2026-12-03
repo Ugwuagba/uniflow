@@ -46,6 +46,7 @@ export interface ChatParticipantInfo {
 export interface CourseChatTabProps {
   courseId: string;
   currentUserId: string;
+  isLecturer?: boolean;
   canPin: boolean;
   canDeleteAny: boolean;
   initialMessages: CourseMessageWithSender[];
@@ -87,6 +88,7 @@ function mergeMessages(
 export function CourseChatTab({
   courseId,
   currentUserId,
+  isLecturer = false,
   canPin,
   canDeleteAny,
   initialMessages,
@@ -94,7 +96,10 @@ export function CourseChatTab({
   participants,
   broadcasts,
 }: CourseChatTabProps) {
-  const [subView, setSubView] = useState<ChatSubView>("discussion");
+  const [subView, setSubView] = useState<ChatSubView>(
+    isLecturer ? "broadcasts" : "discussion"
+  );
+  const activeSubView: ChatSubView = isLecturer ? "broadcasts" : subView;
   const [messages, setMessages] =
     useState<CourseMessageWithSender[]>(initialMessages);
   const [extraPinned, setExtraPinned] = useState<CourseMessageWithSender[]>(
@@ -135,13 +140,15 @@ export function CourseChatTab({
   }, [participants, initialMessages, initialPinnedMessages]);
 
   useEffect(() => {
-    if (subView === "discussion") {
+    if (activeSubView === "discussion") {
       messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
     }
-  }, [messages.length, subView]);
+  }, [messages.length, activeSubView]);
 
-  // Subscribe to Supabase Realtime changes for this course's messages.
+  // Subscribe to Supabase Realtime changes for this course's messages (students & course reps only).
   useEffect(() => {
+    if (isLecturer) return;
+
     const supabase = createClient();
 
     async function enrichRawMessage(
@@ -236,7 +243,7 @@ export function CourseChatTab({
     return () => {
       void supabase.removeChannel(channel);
     };
-  }, [courseId]);
+  }, [courseId, isLecturer]);
 
   const pinnedMessages = useMemo(() => {
     const map = new Map<string, CourseMessageWithSender>();
@@ -337,45 +344,48 @@ export function CourseChatTab({
       <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
         <div>
           <h2 className="font-heading text-lg font-semibold text-foreground">
-            Course Chat &amp; Broadcasts
+            {isLecturer ? "Urgent Broadcasts" : "Course Chat & Broadcasts"}
           </h2>
           <p className="text-sm text-muted">
-            Real-time class discussion with pinned announcements from your
-            lecturer and course rep.
+            {isLecturer
+              ? "Push urgent class announcements via In-App Notifications, Email, and WhatsApp."
+              : "Real-time class discussion with pinned announcements from your course rep."}
           </p>
         </div>
 
-        <div className="inline-flex rounded-xl border border-border bg-surface p-1 self-start">
-          <button
-            type="button"
-            onClick={() => setSubView("discussion")}
-            className={cn(
-              "inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer",
-              subView === "discussion"
-                ? "bg-background text-brand-maroon shadow-xs border border-brand-border"
-                : "text-muted hover:text-foreground"
-            )}
-          >
-            <MessageSquare className="h-3.5 w-3.5" />
-            Discussion
-          </button>
-          <button
-            type="button"
-            onClick={() => setSubView("broadcasts")}
-            className={cn(
-              "inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer",
-              subView === "broadcasts"
-                ? "bg-background text-brand-maroon shadow-xs border border-brand-border"
-                : "text-muted hover:text-foreground"
-            )}
-          >
-            <Megaphone className="h-3.5 w-3.5" />
-            Urgent Broadcasts
-          </button>
-        </div>
+        {!isLecturer ? (
+          <div className="inline-flex rounded-xl border border-border bg-surface p-1 self-start">
+            <button
+              type="button"
+              onClick={() => setSubView("discussion")}
+              className={cn(
+                "inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer",
+                activeSubView === "discussion"
+                  ? "bg-background text-brand-maroon shadow-xs border border-brand-border"
+                  : "text-muted hover:text-foreground"
+              )}
+            >
+              <MessageSquare className="h-3.5 w-3.5" />
+              Discussion
+            </button>
+            <button
+              type="button"
+              onClick={() => setSubView("broadcasts")}
+              className={cn(
+                "inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer",
+                activeSubView === "broadcasts"
+                  ? "bg-background text-brand-maroon shadow-xs border border-brand-border"
+                  : "text-muted hover:text-foreground"
+              )}
+            >
+              <Megaphone className="h-3.5 w-3.5" />
+              Urgent Broadcasts
+            </button>
+          </div>
+        ) : null}
       </div>
 
-      {subView === "broadcasts" ? (
+      {activeSubView === "broadcasts" ? (
         <BroadcastsPanel
           courseId={courseId}
           canSendBroadcasts={canPin}

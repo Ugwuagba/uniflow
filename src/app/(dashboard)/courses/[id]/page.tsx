@@ -25,6 +25,7 @@ import { getDashboardPathForRole } from "@/lib/auth/roles";
 import { requireCurrentUserContext } from "@/lib/courses/queries";
 import { createAdminClient } from "@/lib/supabase/admin";
 import type {
+  CourseMessage,
   CourseResult,
   Submission,
   TextbookPayment,
@@ -116,6 +117,7 @@ async function CourseWorkspaceContent({
     );
   }
 
+  const isLecturerUser = isLecturer || user.role === "lecturer";
   const readClient = process.env.SUPABASE_SERVICE_ROLE_KEY
     ? createAdminClient()
     : supabase;
@@ -152,18 +154,22 @@ async function CourseWorkspaceContent({
       .select("*")
       .eq("course_id", course.id)
       .order("deadline_at", { ascending: true }),
-    supabase
-      .from("course_messages")
-      .select("*")
-      .eq("course_id", course.id)
-      .order("created_at", { ascending: false })
-      .limit(50),
-    supabase
-      .from("course_messages")
-      .select("*")
-      .eq("course_id", course.id)
-      .eq("is_pinned", true)
-      .order("created_at", { ascending: true }),
+    isLecturerUser
+      ? Promise.resolve({ data: [] as CourseMessage[] })
+      : supabase
+          .from("course_messages")
+          .select("*")
+          .eq("course_id", course.id)
+          .order("created_at", { ascending: false })
+          .limit(50),
+    isLecturerUser
+      ? Promise.resolve({ data: [] as CourseMessage[] })
+      : supabase
+          .from("course_messages")
+          .select("*")
+          .eq("course_id", course.id)
+          .eq("is_pinned", true)
+          .order("created_at", { ascending: true }),
     isLecturer
       ? batchesQuery
       : batchesQuery.eq("status", "published"),
@@ -460,6 +466,7 @@ async function CourseWorkspaceContent({
         studentLevel={user.level}
         alreadyClaimedCourse={alreadyClaimedCourse}
         courseRepId={course.course_rep_id}
+        isLecturer={isLecturerUser}
         canManageCourseRep={isLecturer}
         canPinMessages={isLecturer || isCourseRep}
         canManageTextbooks={canManageTextbooks}
