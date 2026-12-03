@@ -452,6 +452,7 @@ async function CourseWorkspaceContent({
       <CourseWorkspaceTabs
         courseId={course.id}
         courseCode={course.course_code}
+        courseTitle={course.title}
         creditUnits={course.credit_units}
         courseSemester={course.semester}
         currentUserId={user.id}

@@ -14,6 +14,7 @@ import {
   AlertCircle,
   Check,
   CheckCircle2,
+  Eye,
   FileSpreadsheet,
   FileText,
   GraduationCap,
@@ -53,6 +54,7 @@ import type { CourseResult, ResultBatch } from "@/types/database";
 export interface ResultsTabProps {
   courseId: string;
   courseCode: string;
+  courseTitle?: string;
   creditUnits: number;
   courseSemester: string;
   isLecturer: boolean;
@@ -129,7 +131,7 @@ function BatchStatusBadge({ status }: { status: ResultBatch["status"] }) {
     return <Badge variant="success">Published</Badge>;
   }
   if (status === "review") {
-    return <Badge variant="warning">In Review</Badge>;
+    return <Badge variant="warning">Draft</Badge>;
   }
   return <Badge variant="maroon">Parsing</Badge>;
 }
@@ -141,6 +143,7 @@ function BatchStatusBadge({ status }: { status: ResultBatch["status"] }) {
 export function ResultsTab({
   courseId,
   courseCode,
+  courseTitle,
   creditUnits,
   courseSemester,
   isLecturer,
@@ -154,9 +157,11 @@ export function ResultsTab({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const queuedPagesRef = useRef<QueuedBroadsheetPage[]>([]);
 
-  const [selectedBatchId, setSelectedBatchId] = useState<string | null>(
-    batches[0]?.id ?? null
-  );
+  const [selectedBatchId, setSelectedBatchId] = useState<string | null>(null);
+  const [studentSelectedBatchId, setStudentSelectedBatchId] = useState<
+    string | null
+  >(batches[0]?.id ?? null);
+  const [isStudentTableOpen, setIsStudentTableOpen] = useState(false);
   const [dragging, setDragging] = useState(false);
   const [queuedPages, setQueuedPages] = useState<QueuedBroadsheetPage[]>([]);
   const [uploadStage, setUploadStage] = useState<string | null>(null);
@@ -191,9 +196,16 @@ export function ResultsTab({
     studentMatricNumber?.trim().toUpperCase() ?? null;
 
   const activeBatch = useMemo(() => {
-    if (batches.length === 0) return null;
-    return batches.find((b) => b.id === selectedBatchId) ?? batches[0];
+    if (!selectedBatchId) return null;
+    return batches.find((b) => b.id === selectedBatchId) ?? null;
   }, [batches, selectedBatchId]);
+
+  const activeStudentBatch = useMemo(() => {
+    if (batches.length === 0) return null;
+    return (
+      batches.find((b) => b.id === studentSelectedBatchId) ?? batches[0]
+    );
+  }, [batches, studentSelectedBatchId]);
 
   const rowCountsByBatch = useMemo(() => {
     const map = new Map<string, number>();
@@ -208,11 +220,26 @@ export function ResultsTab({
     return results.filter((r) => r.batch_id === activeBatch.id);
   }, [activeBatch, results]);
 
+  const activeStudentBatchRows = useMemo(() => {
+    if (!activeStudentBatch) return [];
+    return results.filter((r) => r.batch_id === activeStudentBatch.id);
+  }, [activeStudentBatch, results]);
+
+  const matchedStudentRow = useMemo(() => {
+    if (!normalizedStudentMatric) return null;
+    return (
+      activeStudentBatchRows.find(
+        (row) =>
+          row.matric_number.trim().toUpperCase() === normalizedStudentMatric
+      ) ?? null
+    );
+  }, [activeStudentBatchRows, normalizedStudentMatric]);
+
   const filteredStudentRows = useMemo(() => {
     const q = studentQuery.trim().toLowerCase();
     const matching = !q
-      ? activeBatchRows
-      : activeBatchRows.filter(
+      ? activeStudentBatchRows
+      : activeStudentBatchRows.filter(
           (row) =>
             row.matric_number.toLowerCase().includes(q) ||
             (row.student_name_raw ?? "").toLowerCase().includes(q)
@@ -228,7 +255,7 @@ export function ResultsTab({
       if (aMine === bMine) return 0;
       return aMine ? -1 : 1;
     });
-  }, [activeBatchRows, studentQuery, normalizedStudentMatric]);
+  }, [activeStudentBatchRows, studentQuery, normalizedStudentMatric]);
 
   const flaggedMatricSet = useMemo(
     () => new Set(reviewFlaggedMatrics),
@@ -635,6 +662,9 @@ export function ResultsTab({
         setError(result.error ?? "Failed to publish results.");
         return;
       }
+      setSelectedBatchId(null);
+      setShowAddRow(false);
+      clearQueuedPages();
       setSuccessMsg(
         "Results published! All enrolled students have been notified."
       );
@@ -684,148 +714,278 @@ export function ResultsTab({
       );
     }
 
+    const studentBatchCount = activeStudentBatch
+      ? (rowCountsByBatch.get(activeStudentBatch.id) ??
+        activeStudentBatchRows.length)
+      : 0;
+
     return (
       <div className="space-y-5">
-        <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
-          <div>
-            <h2 className="font-heading text-lg font-semibold text-foreground">
-              Published Course Results
-            </h2>
-            <p className="text-sm text-muted">
-              Search by matric number or student name to view your published
-              score.
-            </p>
+        {successMsg ? (
+          <div
+            role="status"
+            className="flex items-start gap-2 rounded-lg border border-success-border bg-success-bg px-3.5 py-2.5 text-xs font-medium text-success"
+          >
+            <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />
+            <span>{successMsg}</span>
           </div>
+        ) : null}
 
-          {batches.length > 1 ? (
-            <select
-              value={activeBatch?.id ?? ""}
-              onChange={(e) => setSelectedBatchId(e.target.value)}
-              aria-label="Select published result batch"
-              className="flex h-9 rounded-lg border border-border bg-background px-3 text-xs font-medium text-foreground focus:border-brand-maroon focus:outline-none"
-            >
-              {batches.map((b, idx) => (
-                <option key={b.id} value={b.id}>
-                  Batch {batches.length - idx} &bull;{" "}
-                  {formatBatchDate(b.published_at ?? b.created_at)}
-                </option>
-              ))}
-            </select>
-          ) : null}
-        </div>
+        {!isStudentTableOpen && activeStudentBatch ? (
+          <Card>
+            <CardContent className="flex flex-col justify-between gap-5 p-6 lg:flex-row lg:items-center">
+              <div className="space-y-2.5">
+                <div className="flex flex-wrap items-center gap-2">
+                  <Badge variant="maroon">{courseCode}</Badge>
+                  <Badge variant="success">Published</Badge>
+                  {batches.length > 1 ? (
+                    <Badge variant="default">
+                      {batches.length} Published Batches
+                    </Badge>
+                  ) : null}
+                </div>
 
-        <div className="relative max-w-sm">
-          <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted" />
-          <input
-            type="search"
-            value={studentQuery}
-            onChange={(e) => setStudentQuery(e.target.value)}
-            placeholder="Search matric number or name..."
-            aria-label="Search published results"
-            className="flex h-10 w-full rounded-lg border border-border bg-background pl-9 pr-3.5 text-sm text-foreground placeholder:text-muted/70 focus:border-brand-maroon focus:outline-none focus:ring-2 focus:ring-brand-maroon/20"
-          />
-        </div>
+                <div>
+                  <h2 className="font-heading text-lg font-bold text-foreground">
+                    {courseTitle ? `${courseCode} — ${courseTitle}` : "Published Course Results"}
+                  </h2>
+                  <p className="mt-0.5 text-xs text-muted">
+                    {studentBatchCount}{" "}
+                    {studentBatchCount === 1 ? "student" : "students"} &bull;{" "}
+                    Published{" "}
+                    {formatBatchDate(
+                      activeStudentBatch.published_at ??
+                        activeStudentBatch.created_at
+                    )}
+                  </p>
+                </div>
 
-        <Card className="overflow-hidden">
-          <div className="overflow-x-auto">
-            <table className="w-full border-collapse text-left text-sm">
-              <thead>
-                <tr className="border-b border-border bg-surface text-xs font-semibold uppercase tracking-wider text-muted">
-                  <th className="px-4 py-3">Matric Number</th>
-                  <th className="px-4 py-3">Student Name</th>
-                  <th className="px-4 py-3">Score</th>
-                  <th className="px-4 py-3">Grade</th>
-                  <th className="px-4 py-3">GP</th>
-                  <th className="px-4 py-3 text-right">GPA Tracker</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-border bg-background">
-                {filteredStudentRows.length === 0 ? (
-                  <tr>
-                    <td
-                      colSpan={6}
-                      className="px-4 py-10 text-center text-sm text-muted"
-                    >
-                      No published results match &ldquo;{studentQuery}&rdquo;.
-                    </td>
+                {matchedStudentRow ? (
+                  <div className="flex flex-wrap items-center gap-2 pt-1">
+                    <span className="inline-flex items-center gap-2 rounded-full border border-brand-border bg-brand-tint px-3 py-1 text-xs font-semibold text-brand-maroon">
+                      <span>Your Result:</span>
+                      <span>{matchedStudentRow.score ?? "—"}/100</span>
+                      <span>&bull;</span>
+                      <span>Grade {matchedStudentRow.grade ?? "—"}</span>
+                      {matchedStudentRow.grade_point !== null ? (
+                        <span className="font-mono text-[11px]">
+                          ({Number(matchedStudentRow.grade_point).toFixed(1)} GP)
+                        </span>
+                      ) : null}
+                    </span>
+
+                    {isCourseClaimed ? (
+                      <Badge variant="success" className="gap-1">
+                        <CheckCircle2 className="h-3 w-3" />
+                        Claimed in GPA Tracker
+                      </Badge>
+                    ) : null}
+                  </div>
+                ) : null}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2.5">
+                {batches.length > 1 ? (
+                  <select
+                    value={activeStudentBatch.id}
+                    onChange={(e) => setStudentSelectedBatchId(e.target.value)}
+                    aria-label="Select published result batch"
+                    className="flex h-9 rounded-lg border border-border bg-background px-3 text-xs font-medium text-foreground focus:border-brand-maroon focus:outline-none"
+                  >
+                    {batches.map((b, idx) => (
+                      <option key={b.id} value={b.id}>
+                        Batch {batches.length - idx} &bull;{" "}
+                        {formatBatchDate(b.published_at ?? b.created_at)}
+                      </option>
+                    ))}
+                  </select>
+                ) : null}
+
+                {matchedStudentRow && !isCourseClaimed ? (
+                  <Button
+                    type="button"
+                    variant="primary"
+                    size="sm"
+                    onClick={() => setClaimingRow(matchedStudentRow)}
+                  >
+                    <GraduationCap className="h-3.5 w-3.5" />
+                    Add to My Results
+                  </Button>
+                ) : null}
+
+                <Button
+                  type="button"
+                  variant={matchedStudentRow && !isCourseClaimed ? "secondary" : "primary"}
+                  size="sm"
+                  onClick={() => setIsStudentTableOpen(true)}
+                >
+                  <Eye className="h-3.5 w-3.5" />
+                  View Full Results
+                </Button>
+              </div>
+            </CardContent>
+          </Card>
+        ) : (
+          <Card className="overflow-hidden">
+            <CardHeader className="flex flex-col justify-between gap-4 border-b border-border bg-background sm:flex-row sm:items-center">
+              <div className="space-y-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <CardTitle>
+                    {courseTitle
+                      ? `${courseCode} — ${courseTitle}`
+                      : "Published Course Results"}
+                  </CardTitle>
+                  <Badge variant="success">Published</Badge>
+                </div>
+                <CardDescription>
+                  Search by matric number or student name ({studentBatchCount}{" "}
+                  {studentBatchCount === 1 ? "student" : "students"}).
+                </CardDescription>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                {batches.length > 1 ? (
+                  <select
+                    value={activeStudentBatch?.id ?? ""}
+                    onChange={(e) => setStudentSelectedBatchId(e.target.value)}
+                    aria-label="Select published result batch"
+                    className="flex h-9 rounded-lg border border-border bg-background px-3 text-xs font-medium text-foreground focus:border-brand-maroon focus:outline-none"
+                  >
+                    {batches.map((b, idx) => (
+                      <option key={b.id} value={b.id}>
+                        Batch {batches.length - idx} &bull;{" "}
+                        {formatBatchDate(b.published_at ?? b.created_at)}
+                      </option>
+                    ))}
+                  </select>
+                ) : null}
+
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => setIsStudentTableOpen(false)}
+                >
+                  <X className="h-3.5 w-3.5" />
+                  Close
+                </Button>
+              </div>
+            </CardHeader>
+
+            <div className="border-b border-border bg-surface/50 px-4 py-3">
+              <div className="relative max-w-sm">
+                <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted" />
+                <input
+                  type="search"
+                  value={studentQuery}
+                  onChange={(e) => setStudentQuery(e.target.value)}
+                  placeholder="Search matric number or name..."
+                  aria-label="Search published results"
+                  className="flex h-9 w-full rounded-lg border border-border bg-background pl-9 pr-3.5 text-sm text-foreground placeholder:text-muted/70 focus:border-brand-maroon focus:outline-none focus:ring-2 focus:ring-brand-maroon/20"
+                />
+              </div>
+            </div>
+
+            <div className="overflow-x-auto">
+              <table className="w-full border-collapse text-left text-sm">
+                <thead>
+                  <tr className="border-b border-border bg-surface text-xs font-semibold uppercase tracking-wider text-muted">
+                    <th className="px-4 py-3">Matric Number</th>
+                    <th className="px-4 py-3">Student Name</th>
+                    <th className="px-4 py-3">Score</th>
+                    <th className="px-4 py-3">Grade</th>
+                    <th className="px-4 py-3">GP</th>
+                    <th className="px-4 py-3 text-right">GPA Tracker</th>
                   </tr>
-                ) : (
-                  filteredStudentRows.map((row) => {
-                    const isOwnRow =
-                      Boolean(normalizedStudentMatric) &&
-                      row.matric_number.trim().toUpperCase() ===
-                        normalizedStudentMatric;
-
-                    return (
-                      <tr
-                        key={row.id}
-                        className={cn(
-                          "transition-colors",
-                          isOwnRow
-                            ? "bg-brand-tint/80 hover:bg-brand-tint"
-                            : "hover:bg-surface/60"
-                        )}
+                </thead>
+                <tbody className="divide-y divide-border bg-background">
+                  {filteredStudentRows.length === 0 ? (
+                    <tr>
+                      <td
+                        colSpan={6}
+                        className="px-4 py-10 text-center text-sm text-muted"
                       >
-                        <td className="px-4 py-3 font-mono text-xs font-semibold text-foreground">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <span>{row.matric_number}</span>
-                            {isOwnRow ? (
-                              <Badge variant="maroon" className="text-[10px]">
-                                Your Result
-                              </Badge>
-                            ) : null}
-                          </div>
-                        </td>
-                        <td className="px-4 py-3 text-foreground">
-                          {row.student_name_raw ?? "—"}
-                        </td>
-                        <td className="px-4 py-3 font-semibold text-foreground">
-                          {row.score ?? "—"}
-                        </td>
-                        <td className="px-4 py-3">
-                          <Badge
-                            variant={
-                              row.grade === "F"
-                                ? "danger"
-                                : row.grade === "A"
-                                ? "success"
-                                : "default"
-                            }
-                          >
-                            {row.grade ?? "—"}
-                          </Badge>
-                        </td>
-                        <td className="px-4 py-3 font-mono text-xs text-muted">
-                          {row.grade_point !== null
-                            ? Number(row.grade_point).toFixed(1)
-                            : "—"}
-                        </td>
-                        <td className="px-4 py-3 text-right">
-                          {isOwnRow && isCourseClaimed ? (
-                            <Badge variant="success" className="gap-1">
-                              <CheckCircle2 className="h-3 w-3" />
-                              Claimed
-                            </Badge>
-                          ) : (
-                            <Button
-                              type="button"
-                              variant={isOwnRow ? "primary" : "secondary"}
-                              size="sm"
-                              onClick={() => setClaimingRow(row)}
-                            >
-                              <GraduationCap className="h-3.5 w-3.5" />
-                              Add to My Results
-                            </Button>
+                        No published results match &ldquo;{studentQuery}&rdquo;.
+                      </td>
+                    </tr>
+                  ) : (
+                    filteredStudentRows.map((row) => {
+                      const isOwnRow =
+                        Boolean(normalizedStudentMatric) &&
+                        row.matric_number.trim().toUpperCase() ===
+                          normalizedStudentMatric;
+
+                      return (
+                        <tr
+                          key={row.id}
+                          className={cn(
+                            "transition-colors",
+                            isOwnRow
+                              ? "bg-brand-tint/80 hover:bg-brand-tint"
+                              : "hover:bg-surface/60"
                           )}
-                        </td>
-                      </tr>
-                    );
-                  })
-                )}
-              </tbody>
-            </table>
-          </div>
-        </Card>
+                        >
+                          <td className="px-4 py-3 font-mono text-xs font-semibold text-foreground">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span>{row.matric_number}</span>
+                              {isOwnRow ? (
+                                <Badge variant="maroon" className="text-[10px]">
+                                  Your Result
+                                </Badge>
+                              ) : null}
+                            </div>
+                          </td>
+                          <td className="px-4 py-3 text-foreground">
+                            {row.student_name_raw ?? "—"}
+                          </td>
+                          <td className="px-4 py-3 font-semibold text-foreground">
+                            {row.score ?? "—"}
+                          </td>
+                          <td className="px-4 py-3">
+                            <Badge
+                              variant={
+                                row.grade === "F"
+                                  ? "danger"
+                                  : row.grade === "A"
+                                  ? "success"
+                                  : "default"
+                              }
+                            >
+                              {row.grade ?? "—"}
+                            </Badge>
+                          </td>
+                          <td className="px-4 py-3 font-mono text-xs text-muted">
+                            {row.grade_point !== null
+                              ? Number(row.grade_point).toFixed(1)
+                              : "—"}
+                          </td>
+                          <td className="px-4 py-3 text-right">
+                            {isOwnRow && isCourseClaimed ? (
+                              <Badge variant="success" className="gap-1">
+                                <CheckCircle2 className="h-3 w-3" />
+                                Claimed
+                              </Badge>
+                            ) : (
+                              <Button
+                                type="button"
+                                variant={isOwnRow ? "primary" : "secondary"}
+                                size="sm"
+                                onClick={() => setClaimingRow(row)}
+                              >
+                                <GraduationCap className="h-3.5 w-3.5" />
+                                Add to My Results
+                              </Button>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </Card>
+        )}
 
         {claimingRow ? (
           <ClaimResultModal
@@ -837,7 +997,11 @@ export function ResultsTab({
             resultRow={claimingRow}
             open={Boolean(claimingRow)}
             onClose={() => setClaimingRow(null)}
-            onClaimed={() => setClaimedInSession(true)}
+            onClaimed={() => {
+              setClaimedInSession(true);
+              setIsStudentTableOpen(false);
+              setSuccessMsg("Result added to your GPA Tracker!");
+            }}
           />
         ) : null}
       </div>
@@ -1097,7 +1261,7 @@ export function ResultsTab({
             Uploaded Result Batches ({batches.length})
           </h3>
 
-          <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-3">
+          <div className="grid gap-3 md:grid-cols-2">
             {batches.map((batch, index) => {
               const isSelected = activeBatch?.id === batch.id;
               const rowCount = rowCountsByBatch.get(batch.id) ?? 0;
@@ -1106,44 +1270,72 @@ export function ResultsTab({
                 <div
                   key={batch.id}
                   className={cn(
-                    "flex items-center justify-between gap-3 rounded-xl border p-3.5 transition-all",
+                    "flex flex-col justify-between gap-3 rounded-xl border p-4 transition-all sm:flex-row sm:items-center",
                     isSelected
                       ? "border-brand-maroon bg-brand-tint/40 shadow-xs"
                       : "border-border bg-background hover:border-brand-border"
                   )}
                 >
-                  <button
-                    type="button"
-                    onClick={() => setSelectedBatchId(batch.id)}
-                    className="min-w-0 flex-1 text-left cursor-pointer"
-                  >
+                  <div className="min-w-0 flex-1 space-y-1">
                     <div className="flex flex-wrap items-center gap-2">
+                      <Badge variant="maroon" className="text-[10px]">
+                        {courseCode}
+                      </Badge>
                       <span className="font-heading text-sm font-semibold text-foreground">
                         Batch #{batches.length - index}
                       </span>
                       <BatchStatusBadge status={batch.status} />
                     </div>
-                    <p className="mt-1 text-xs text-muted">
+                    {courseTitle ? (
+                      <p className="truncate text-xs font-medium text-foreground">
+                        {courseTitle}
+                      </p>
+                    ) : null}
+                    <p className="text-xs text-muted">
                       {rowCount} {rowCount === 1 ? "student" : "students"} &bull;{" "}
-                      {formatBatchDate(batch.created_at)}
+                      {formatBatchDate(batch.published_at ?? batch.created_at)}
                     </p>
-                  </button>
+                  </div>
 
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    disabled={deletingBatchId === batch.id}
-                    onClick={() => handleDeleteBatch(batch.id)}
-                    aria-label="Delete result batch"
-                    className="shrink-0 text-danger hover:bg-danger-bg hover:text-danger"
-                  >
-                    {deletingBatchId === batch.id ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    ) : (
-                      <Trash2 className="h-3.5 w-3.5" />
-                    )}
-                  </Button>
+                  <div className="flex shrink-0 items-center gap-2">
+                    <Button
+                      type="button"
+                      variant={isSelected ? "secondary" : "primary"}
+                      size="sm"
+                      onClick={() => {
+                        setShowAddRow(false);
+                        setSelectedBatchId(isSelected ? null : batch.id);
+                      }}
+                    >
+                      {isSelected ? (
+                        <>
+                          <X className="h-3.5 w-3.5" />
+                          Close
+                        </>
+                      ) : (
+                        <>
+                          <Eye className="h-3.5 w-3.5" />
+                          View Results
+                        </>
+                      )}
+                    </Button>
+
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      disabled={deletingBatchId === batch.id}
+                      onClick={() => handleDeleteBatch(batch.id)}
+                      aria-label="Delete result batch"
+                      className="text-danger hover:bg-danger-bg hover:text-danger"
+                    >
+                      {deletingBatchId === batch.id ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <Trash2 className="h-3.5 w-3.5" />
+                      )}
+                    </Button>
+                  </div>
                 </div>
               );
             })}
@@ -1175,6 +1367,19 @@ export function ResultsTab({
               >
                 <Plus className="h-3.5 w-3.5" />
                 Add Student Row
+              </Button>
+
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                onClick={() => {
+                  setSelectedBatchId(null);
+                  setShowAddRow(false);
+                }}
+              >
+                <X className="h-3.5 w-3.5" />
+                Close
               </Button>
 
               {activeBatch.status === "review" ? (

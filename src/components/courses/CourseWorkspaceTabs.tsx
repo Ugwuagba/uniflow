@@ -56,6 +56,7 @@ export interface RosterStudent {
 export interface CourseWorkspaceTabsProps {
   courseId: string;
   courseCode: string;
+  courseTitle?: string;
   creditUnits: number;
   courseSemester: string;
   currentUserId: string;
@@ -121,6 +122,7 @@ function resolveTabId(tabParam?: string | null): TabId {
 export function CourseWorkspaceTabs({
   courseId,
   courseCode,
+  courseTitle,
   creditUnits,
   courseSemester,
   currentUserId,
@@ -373,6 +375,7 @@ export function CourseWorkspaceTabs({
         <ResultsTab
           courseId={courseId}
           courseCode={courseCode}
+          courseTitle={courseTitle}
           creditUnits={creditUnits}
           courseSemester={courseSemester}
           isLecturer={canManageCourseRep}
