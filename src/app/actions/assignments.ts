@@ -44,7 +44,7 @@ export async function createAssignment(
 
   const { data: course } = await supabase
     .from("courses")
-    .select("id, lecturer_id")
+    .select("id, lecturer_id, course_code")
     .eq("id", courseId)
     .maybeSingle();
 
@@ -98,6 +98,27 @@ export async function createAssignment(
     };
   }
 
+  const notifyClient = getPrivilegedClientOrNull() ?? supabase;
+  const { data: enrollments } = await notifyClient
+    .from("enrollments")
+    .select("student_id")
+    .eq("course_id", courseId);
+
+  const studentIds = Array.from(
+    new Set((enrollments ?? []).map((e) => e.student_id))
+  );
+
+  if (studentIds.length > 0) {
+    await notifyClient.from("notifications").insert(
+      studentIds.map((studentId) => ({
+        user_id: studentId,
+        title: `${course.course_code}: New Assignment`,
+        message: `New assignment posted: ${title}`,
+        link: `/courses/${courseId}?tab=assignments`,
+      }))
+    );
+  }
+
   revalidatePath(`/courses/${courseId}`);
   revalidatePath("/lecturer");
   revalidatePath("/student");
@@ -129,7 +150,7 @@ export async function deleteAssignment(
 
   const { data: course } = await supabase
     .from("courses")
-    .select("id, lecturer_id")
+    .select("id, lecturer_id, course_code")
     .eq("id", courseId)
     .maybeSingle();
 
@@ -183,7 +204,7 @@ export async function submitAssignment(
   const [{ data: course }, { data: enrollment }] = await Promise.all([
     supabase
       .from("courses")
-      .select("id, course_rep_id")
+      .select("id, course_rep_id, lecturer_id, course_code")
       .eq("id", input.courseId)
       .maybeSingle(),
     supabase
@@ -254,6 +275,16 @@ export async function submitAssignment(
       ok: false,
       error: error?.message ?? "Failed to save submission.",
     };
+  }
+
+  const adminClient = getPrivilegedClientOrNull();
+  if (adminClient && course.lecturer_id !== user.id) {
+    await adminClient.from("notifications").insert({
+      user_id: course.lecturer_id,
+      title: `${course.course_code}: Assignment Submitted`,
+      message: `A student submitted "${assignment.title}"${status === "late" ? " (late)" : ""}.`,
+      link: `/courses/${input.courseId}?tab=assignments`,
+    });
   }
 
   revalidatePath(`/courses/${input.courseId}`);
@@ -528,7 +559,7 @@ export async function gradeSubmission(
     user_id: existing.student_id,
     title: `${auth.course.course_code}: ${assignment.title}`,
     message: `Your assignment has been graded: ${roundedScore}/100`,
-    link: `/courses/${input.courseId}`,
+    link: `/courses/${input.courseId}?tab=assignments`,
   });
 
   revalidatePath(`/courses/${input.courseId}`);

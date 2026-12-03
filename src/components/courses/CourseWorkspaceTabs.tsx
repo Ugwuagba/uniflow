@@ -1,7 +1,7 @@
 "use client";
 
-import { useState } from "react";
-import { useRouter } from "next/navigation";
+import { useEffect, useState } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
 import {
   AlertCircle,
   BookMarked,
@@ -108,6 +108,13 @@ const TABS: { id: TabId; label: string; icon: typeof Users }[] = [
   { id: "chat", label: "Course Chat & Broadcasts", icon: MessageSquare },
 ];
 
+function resolveTabId(tabParam?: string | null): TabId {
+  if (tabParam && VALID_TABS.has(tabParam as TabId)) {
+    return tabParam as TabId;
+  }
+  return "overview";
+}
+
 /**
  * Interactive horizontal tab navigation for a unified course workspace.
  */
@@ -140,16 +147,33 @@ export function CourseWorkspaceTabs({
   broadcasts,
 }: CourseWorkspaceTabsProps) {
   const router = useRouter();
-  const resolvedInitialTab: TabId =
-    initialTab && VALID_TABS.has(initialTab as TabId)
-      ? (initialTab as TabId)
-      : "overview";
-  const [activeTab, setActiveTab] = useState<TabId>(resolvedInitialTab);
+  const searchParams = useSearchParams();
+  const urlTab = searchParams.get("tab") ?? initialTab;
+  const [activeTab, setActiveTab] = useState<TabId>(() =>
+    resolveTabId(urlTab)
+  );
   const [assigningId, setAssigningId] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{
     type: "error" | "success";
     text: string;
   } | null>(null);
+
+  useEffect(() => {
+    setActiveTab(resolveTabId(urlTab));
+  }, [urlTab]);
+
+  function handleSelectTab(tabId: TabId) {
+    setActiveTab(tabId);
+    const params = new URLSearchParams(searchParams.toString());
+    if (tabId === "overview") {
+      params.delete("tab");
+    } else {
+      params.set("tab", tabId);
+    }
+    const query = params.toString();
+    const nextUrl = query ? `/courses/${courseId}?${query}` : `/courses/${courseId}`;
+    window.history.replaceState(null, "", nextUrl);
+  }
 
   async function handleAssignRep(studentId: string, studentName: string) {
     setFeedback(null);
@@ -197,7 +221,7 @@ export function CourseWorkspaceTabs({
                 type="button"
                 role="tab"
                 aria-selected={active}
-                onClick={() => setActiveTab(tab.id)}
+                onClick={() => handleSelectTab(tab.id)}
                 className={cn(
                   "inline-flex items-center gap-2 border-b-2 px-4 py-3 text-sm font-medium transition-colors cursor-pointer whitespace-nowrap",
                   active

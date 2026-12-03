@@ -2,15 +2,133 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import { Bell, CheckCheck, Circle } from "lucide-react";
+import { Bell, CheckCheck, ChevronRight, Circle } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
 import { cn } from "@/lib/utils";
 import type { Notification } from "@/types/database";
 
+export interface CourseLinkOption {
+  id: string;
+  course_code: string;
+}
+
+export interface ResolvableNotification extends Notification {
+  type?: string | null;
+  course_id?: string | null;
+}
+
 export interface NotificationBellProps {
   userId: string;
   initialNotifications: Notification[];
+  courseLinks?: CourseLinkOption[];
+  fallbackHref?: string;
   align?: "left" | "right";
+}
+
+type CourseTabSlug =
+  | "assignments"
+  | "live"
+  | "results"
+  | "textbooks"
+  | "chat";
+
+function inferNotificationTab(
+  notification: ResolvableNotification
+): CourseTabSlug | null {
+  const haystack = [
+    notification.type ?? "",
+    notification.title ?? "",
+    notification.message ?? "",
+  ]
+    .join(" ")
+    .toLowerCase();
+
+  if (/\b(broadcast|chat|announcement|pinned)\b/.test(haystack)) {
+    return "chat";
+  }
+  if (/\b(textbook|textbooks|receipt|handover|paid list)\b/.test(haystack)) {
+    return "textbooks";
+  }
+  if (/\b(live|livekit|classroom)\b/.test(haystack)) {
+    return "live";
+  }
+  if (/\b(result|results|broadsheet)\b/.test(haystack)) {
+    return "results";
+  }
+  if (/\b(graded|assignment|assignments|submission|submitted|deadline)\b/.test(haystack)) {
+    return "assignments";
+  }
+
+  return null;
+}
+
+function matchCourseIdFromText(
+  notification: ResolvableNotification,
+  courseLinks: CourseLinkOption[]
+): string | null {
+  if (courseLinks.length === 0) return null;
+
+  const text = `${notification.title ?? ""} ${notification.message ?? ""}`;
+  const normalizedText = text.toUpperCase();
+  const compactText = normalizedText.replace(/[^A-Z0-9]/g, "");
+
+  const sorted = [...courseLinks].sort(
+    (a, b) => b.course_code.length - a.course_code.length
+  );
+
+  for (const course of sorted) {
+    const code = course.course_code.trim().toUpperCase();
+    if (!code) continue;
+    if (normalizedText.includes(code)) {
+      return course.id;
+    }
+    const compactCode = code.replace(/[^A-Z0-9]/g, "");
+    if (compactCode.length >= 4 && compactText.includes(compactCode)) {
+      return course.id;
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Resolves a notification to its deep-link destination, preserving explicit links and inferring
+ * missing course tab parameters or course IDs from notification metadata and course codes.
+ */
+export function resolveNotificationHref(
+  notification: ResolvableNotification,
+  options?: {
+    courseLinks?: CourseLinkOption[];
+    fallbackHref?: string;
+  }
+): string {
+  const fallbackHref = options?.fallbackHref ?? "/student";
+  const courseLinks = options?.courseLinks ?? [];
+  const rawLink = notification.link?.trim();
+
+  if (rawLink) {
+    if (rawLink.startsWith("/courses/") && !rawLink.includes("tab=")) {
+      const inferredTab = inferNotificationTab(notification);
+      if (inferredTab) {
+        const separator = rawLink.includes("?") ? "&" : "?";
+        return `${rawLink}${separator}tab=${inferredTab}`;
+      }
+    }
+    return rawLink;
+  }
+
+  const courseId =
+    notification.course_id?.trim() ||
+    matchCourseIdFromText(notification, courseLinks);
+
+  if (courseId) {
+    const inferredTab = inferNotificationTab(notification);
+    return inferredTab
+      ? `/courses/${courseId}?tab=${inferredTab}`
+      : `/courses/${courseId}`;
+  }
+
+  return fallbackHref;
 }
 
 function formatNotifTime(iso: string, nowMs: number | null): string {
@@ -40,6 +158,8 @@ function formatNotifTime(iso: string, nowMs: number | null): string {
 export function NotificationBell({
   userId,
   initialNotifications,
+  courseLinks = [],
+  fallbackHref = "/student",
   align = "right",
 }: NotificationBellProps) {
   const router = useRouter();
@@ -138,7 +258,7 @@ export function NotificationBell({
     [notifications]
   );
 
-  async function handleNotificationClick(notification: Notification) {
+  function handleNotificationClick(notification: Notification) {
     if (!notification.is_read) {
       setNotifications((prev) =>
         prev.map((n) =>
@@ -146,17 +266,20 @@ export function NotificationBell({
         )
       );
       const supabase = createClient();
-      await supabase
+      void supabase
         .from("notifications")
         .update({ is_read: true })
         .eq("id", notification.id)
         .eq("user_id", userId);
     }
 
+    const targetHref = resolveNotificationHref(notification, {
+      courseLinks,
+      fallbackHref,
+    });
+
     setOpen(false);
-    if (notification.link) {
-      router.push(notification.link);
-    }
+    router.push(targetHref);
   }
 
   async function handleMarkAllRead() {
@@ -233,7 +356,7 @@ export function NotificationBell({
                   type="button"
                   onClick={() => handleNotificationClick(notif)}
                   className={cn(
-                    "flex w-full items-start gap-2.5 px-4 py-3 text-left transition-colors hover:bg-surface cursor-pointer",
+                    "group flex w-full items-start gap-2.5 px-4 py-3 text-left transition-colors hover:bg-surface cursor-pointer focus-visible:outline-none focus-visible:bg-surface",
                     !notif.is_read && "bg-brand-tint/60"
                   )}
                 >
@@ -245,7 +368,7 @@ export function NotificationBell({
                     )}
                   </span>
                   <div className="min-w-0 flex-1 space-y-0.5">
-                    <p className="truncate text-xs font-semibold text-foreground">
+                    <p className="truncate text-xs font-semibold text-foreground group-hover:text-brand-maroon">
                       {notif.title}
                     </p>
                     <p className="line-clamp-2 text-xs text-muted">
@@ -255,6 +378,7 @@ export function NotificationBell({
                       {formatNotifTime(notif.created_at, nowMs)}
                     </p>
                   </div>
+                  <ChevronRight className="mt-1 h-3.5 w-3.5 shrink-0 text-muted opacity-60 transition-transform group-hover:translate-x-0.5 group-hover:text-brand-maroon group-hover:opacity-100" />
                 </button>
               ))
             )}

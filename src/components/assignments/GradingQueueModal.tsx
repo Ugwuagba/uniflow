@@ -614,7 +614,12 @@ export function GradingQueueModal({
                 src={videoPlayer.url}
                 controls
                 autoPlay
+                muted={false}
                 playsInline
+                onLoadedMetadata={(e) => {
+                  e.currentTarget.muted = false;
+                  e.currentTarget.volume = 1;
+                }}
                 className="max-h-[70vh] w-full rounded-lg"
               />
             </div>

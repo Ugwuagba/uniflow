@@ -41,7 +41,7 @@ async function authorizeCourseStaff(courseId: string) {
   const role = await resolveUserRole(supabase, user);
   const { data: course } = await supabase
     .from("courses")
-    .select("id, lecturer_id, course_rep_id")
+    .select("id, lecturer_id, course_rep_id, course_code")
     .eq("id", courseId)
     .maybeSingle();
 
@@ -114,6 +114,27 @@ export async function createTextbook(
       ok: false,
       error: error?.message ?? "Failed to create textbook listing.",
     };
+  }
+
+  const notifyClient = getPrivilegedClientOrNull() ?? auth.supabase;
+  const { data: enrollments } = await notifyClient
+    .from("enrollments")
+    .select("student_id")
+    .eq("course_id", courseId);
+
+  const studentIds = Array.from(
+    new Set((enrollments ?? []).map((e) => e.student_id))
+  );
+
+  if (studentIds.length > 0) {
+    await notifyClient.from("notifications").insert(
+      studentIds.map((studentId) => ({
+        user_id: studentId,
+        title: `${auth.course.course_code}: New Textbook Listed`,
+        message: `${title} (₦${roundedPrice.toLocaleString()}) is now available.`,
+        link: `/courses/${courseId}?tab=textbooks`,
+      }))
+    );
   }
 
   revalidatePath(`/courses/${courseId}`);

@@ -120,7 +120,7 @@ export async function POST(request: Request) {
       await Promise.all([
         supabase
           .from("courses")
-          .select("id, course_rep_id")
+          .select("id, course_rep_id, lecturer_id, course_code")
           .eq("id", courseId)
           .maybeSingle(),
         supabase
@@ -312,6 +312,16 @@ export async function POST(request: Request) {
         },
         { status: 500 }
       );
+    }
+
+    const recipientId = course.course_rep_id ?? course.lecturer_id;
+    if (process.env.SUPABASE_SERVICE_ROLE_KEY && recipientId !== user.id) {
+      await adminOrUserClient.from("notifications").insert({
+        user_id: recipientId,
+        title: `${course.course_code}: Textbook Receipt Uploaded`,
+        message: `A student uploaded a payment receipt for ${textbook.title}.`,
+        link: `/courses/${courseId}?tab=textbooks`,
+      });
     }
 
     revalidatePath(`/courses/${courseId}`);

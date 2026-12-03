@@ -14,7 +14,10 @@ import {
   X,
 } from "lucide-react";
 import { signOut } from "@/app/actions/auth";
-import { NotificationBell } from "@/components/dashboard/NotificationBell";
+import {
+  NotificationBell,
+  type CourseLinkOption,
+} from "@/components/dashboard/NotificationBell";
 import { BrandLogo } from "@/components/layout/BrandLogo";
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
@@ -92,6 +95,8 @@ interface SidebarContentProps {
   navItems: NavItem[];
   pathname: string;
   initialNotifications: Notification[];
+  courseLinks: CourseLinkOption[];
+  fallbackHref: string;
   showNotificationBell?: boolean;
   onNavigate?: () => void;
 }
@@ -101,6 +106,8 @@ function SidebarContent({
   navItems,
   pathname,
   initialNotifications,
+  courseLinks,
+  fallbackHref,
   showNotificationBell = false,
   onNavigate,
 }: SidebarContentProps) {
@@ -120,6 +127,8 @@ function SidebarContent({
             <NotificationBell
               userId={user.id}
               initialNotifications={initialNotifications}
+              courseLinks={courseLinks}
+              fallbackHref={fallbackHref}
               align="left"
             />
           ) : null}
@@ -201,6 +210,7 @@ function SidebarContent({
 export interface DashboardShellProps {
   user: CurrentUserContext;
   initialNotifications?: Notification[];
+  courseLinks?: CourseLinkOption[];
   children: ReactNode;
 }
 
@@ -210,11 +220,13 @@ export interface DashboardShellProps {
 export function DashboardShell({
   user,
   initialNotifications = [],
+  courseLinks = [],
   children,
 }: DashboardShellProps) {
   const pathname = usePathname();
   const [drawerOpen, setDrawerOpen] = useState(false);
   const navItems = ROLE_NAV_ITEMS[user.role] ?? ROLE_NAV_ITEMS.student;
+  const dashboardFallbackHref = navItems[0]?.href ?? "/student";
 
   return (
     <div className="min-h-screen bg-surface text-foreground">
@@ -225,6 +237,8 @@ export function DashboardShell({
           navItems={navItems}
           pathname={pathname}
           initialNotifications={initialNotifications}
+          courseLinks={courseLinks}
+          fallbackHref={dashboardFallbackHref}
           showNotificationBell
         />
       </aside>
@@ -243,6 +257,8 @@ export function DashboardShell({
           <NotificationBell
             userId={user.id}
             initialNotifications={initialNotifications}
+            courseLinks={courseLinks}
+            fallbackHref={dashboardFallbackHref}
             align="right"
           />
 
@@ -280,6 +296,8 @@ export function DashboardShell({
               navItems={navItems}
               pathname={pathname}
               initialNotifications={initialNotifications}
+              courseLinks={courseLinks}
+              fallbackHref={dashboardFallbackHref}
               onNavigate={() => setDrawerOpen(false)}
             />
           </div>

@@ -9,15 +9,26 @@ async function AuthenticatedDashboardLayout({
 }) {
   const { supabase, user } = await requireCurrentUserContext();
 
-  const { data: notifications } = await supabase
-    .from("notifications")
-    .select("*")
-    .eq("user_id", user.id)
-    .order("created_at", { ascending: false })
-    .limit(15);
+  const [{ data: notifications }, { data: courses }] = await Promise.all([
+    supabase
+      .from("notifications")
+      .select("*")
+      .eq("user_id", user.id)
+      .order("created_at", { ascending: false })
+      .limit(15),
+    supabase
+      .from("courses")
+      .select("id, course_code")
+      .order("created_at", { ascending: false })
+      .limit(100),
+  ]);
 
   return (
-    <DashboardShell user={user} initialNotifications={notifications ?? []}>
+    <DashboardShell
+      user={user}
+      initialNotifications={notifications ?? []}
+      courseLinks={courses ?? []}
+    >
       {children}
     </DashboardShell>
   );
