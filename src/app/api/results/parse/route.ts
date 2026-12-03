@@ -149,7 +149,7 @@ async function parseWithGemini(
 
   const ai = new GoogleGenAI({ apiKey });
   const response = await ai.models.generateContent({
-    model: "gemini-2.5-flash",
+    model: process.env.GEMINI_MODEL || "gemini-3.5-flash-lite",
     contents: parts,
     config: {
       responseMimeType: "application/json",
@@ -171,6 +171,45 @@ async function parseWithGemini(
   return parsed as ParsedStudentRow[];
 }
 
+interface NormalizedRowCandidate {
+  matric_number: string;
+  student_name_raw: string | null;
+  score: number;
+  grade: string;
+  grade_point: number;
+  needs_review: boolean;
+  hasValidScore: boolean;
+}
+
+function shouldPreferIncomingRow(
+  existing: {
+    score: number | null;
+    student_name_raw: string | null;
+    needs_review?: boolean;
+  },
+  incoming: NormalizedRowCandidate
+): boolean {
+  const existingScoreMissing = existing.score === null || existing.score === undefined;
+  if (existingScoreMissing && incoming.hasValidScore) {
+    return true;
+  }
+
+  const existingWasFlagged = existing.needs_review === true;
+  if (existingWasFlagged && !incoming.needs_review && incoming.hasValidScore) {
+    return true;
+  }
+
+  if (
+    (existing.score === 0 || existingScoreMissing) &&
+    incoming.score > 0 &&
+    !incoming.needs_review
+  ) {
+    return true;
+  }
+
+  return false;
+}
+
 export async function POST(request: Request) {
   let createdBatchId: string | null = null;
   let cleanupClient: Awaited<ReturnType<typeof createClient>> | null = null;
@@ -180,11 +219,13 @@ export async function POST(request: Request) {
       courseId?: string;
       filePath?: string;
       mimeType?: string;
+      batchId?: string;
     } | null;
 
     const courseId = body?.courseId?.trim();
     const filePath = body?.filePath?.trim();
     const mimeType = body?.mimeType?.trim() || "";
+    const existingBatchId = body?.batchId?.trim() || null;
 
     if (!courseId || !filePath || filePath.includes("..")) {
       return NextResponse.json(
@@ -235,25 +276,53 @@ export async function POST(request: Request) {
       );
     }
 
-    const { data: batch, error: batchError } = await supabase
-      .from("result_batches")
-      .insert({
-        course_id: courseId,
-        uploaded_by: user.id,
-        source_file_url: filePath,
-        status: "parsing",
-      })
-      .select()
-      .single();
+    let targetBatchId: string;
 
-    if (batchError || !batch) {
-      return NextResponse.json(
-        { error: batchError?.message ?? "Failed to create result batch." },
-        { status: 500 }
-      );
+    if (existingBatchId) {
+      const { data: existingBatch, error: existingBatchError } = await supabase
+        .from("result_batches")
+        .select("id, status")
+        .eq("id", existingBatchId)
+        .eq("course_id", courseId)
+        .maybeSingle();
+
+      if (existingBatchError || !existingBatch) {
+        return NextResponse.json(
+          { error: "Target result batch was not found for this course." },
+          { status: 404 }
+        );
+      }
+
+      if (existingBatch.status === "published") {
+        return NextResponse.json(
+          { error: "Cannot append pages to an already published result batch." },
+          { status: 400 }
+        );
+      }
+
+      targetBatchId = existingBatch.id;
+    } else {
+      const { data: batch, error: batchError } = await supabase
+        .from("result_batches")
+        .insert({
+          course_id: courseId,
+          uploaded_by: user.id,
+          source_file_url: filePath,
+          status: "parsing",
+        })
+        .select()
+        .single();
+
+      if (batchError || !batch) {
+        return NextResponse.json(
+          { error: batchError?.message ?? "Failed to create result batch." },
+          { status: 500 }
+        );
+      }
+
+      createdBatchId = batch.id;
+      targetBatchId = batch.id;
     }
-
-    createdBatchId = batch.id;
 
     const storageClient = process.env.SUPABASE_SERVICE_ROLE_KEY
       ? createAdminClient()
@@ -301,59 +370,191 @@ export async function POST(request: Request) {
       ]);
     }
 
-    const reviewMatricNumbers: string[] = [];
-    const rowsToInsert = extractedRows
-      .map((row) => {
-        const matric = String(row.matric_number ?? "")
-          .trim()
-          .toUpperCase();
-        if (!matric) return null;
+    // Deduplicate within the current page by normalized matric number, keeping the higher-confidence/non-empty row.
+    const pageMap = new Map<string, NormalizedRowCandidate>();
+    for (const row of extractedRows) {
+      const matric = String(row.matric_number ?? "")
+        .trim()
+        .toUpperCase();
+      if (!matric) continue;
 
-        if (row.needs_review) {
-          reviewMatricNumbers.push(matric);
-        }
+      const rawNumeric = Number(row.score);
+      const hasValidScore =
+        row.score !== null &&
+        row.score !== undefined &&
+        String(row.score).trim() !== "" &&
+        Number.isFinite(rawNumeric) &&
+        rawNumeric >= 0 &&
+        rawNumeric <= 100;
 
-        const calc = calculateGradeFromScore(Number(row.score));
-        return {
-          batch_id: batch.id,
-          course_id: courseId,
-          matric_number: matric,
+      const calc = calculateGradeFromScore(hasValidScore ? rawNumeric : 0);
+      const candidate: NormalizedRowCandidate = {
+        matric_number: matric,
+        student_name_raw: String(row.student_name_raw ?? "").trim() || null,
+        score: calc.score,
+        grade: calc.grade,
+        grade_point: calc.grade_point,
+        needs_review: Boolean(row.needs_review) || !hasValidScore,
+        hasValidScore,
+      };
+
+      const existing = pageMap.get(matric);
+      if (!existing) {
+        pageMap.set(matric, candidate);
+      } else if (shouldPreferIncomingRow(existing, candidate)) {
+        pageMap.set(matric, {
+          ...candidate,
           student_name_raw:
-            String(row.student_name_raw ?? "").trim() || null,
-          score: calc.score,
-          grade: calc.grade,
-          grade_point: calc.grade_point,
-        };
-      })
-      .filter((row): row is NonNullable<typeof row> => row !== null);
-
-    if (rowsToInsert.length === 0) {
-      throw new Error(
-        "No valid student rows could be extracted from this broadsheet."
-      );
+            candidate.student_name_raw ?? existing.student_name_raw,
+        });
+      } else if (!existing.student_name_raw && candidate.student_name_raw) {
+        pageMap.set(matric, {
+          ...existing,
+          student_name_raw: candidate.student_name_raw,
+        });
+      }
     }
 
-    const { error: insertError } = await supabase
-      .from("course_results")
-      .insert(rowsToInsert);
+    const candidates = Array.from(pageMap.values());
 
-    if (insertError) {
-      throw new Error(insertError.message);
+    if (candidates.length === 0) {
+      if (createdBatchId) {
+        throw new Error(
+          "No valid student rows could be extracted from this broadsheet."
+        );
+      }
+
+      return NextResponse.json({
+        batchId: targetBatchId,
+        count: 0,
+        insertedCount: 0,
+        updatedCount: 0,
+        deduplicatedCount: 0,
+        reviewMatricNumbers: [],
+        resolvedMatricNumbers: [],
+      });
+    }
+
+    const { data: existingBatchRows, error: existingRowsError } = await supabase
+      .from("course_results")
+      .select("id, matric_number, student_name_raw, score")
+      .eq("batch_id", targetBatchId);
+
+    if (existingRowsError) {
+      throw new Error(existingRowsError.message);
+    }
+
+    const existingByMatric = new Map<
+      string,
+      { id: string; matric_number: string; student_name_raw: string | null; score: number | null }
+    >();
+    (existingBatchRows ?? []).forEach((row) => {
+      existingByMatric.set(row.matric_number.trim().toUpperCase(), row);
+    });
+
+    const rowsToInsert: Array<{
+      batch_id: string;
+      course_id: string;
+      matric_number: string;
+      student_name_raw: string | null;
+      score: number;
+      grade: string;
+      grade_point: number;
+    }> = [];
+    const rowsToUpdate: Array<{
+      id: string;
+      student_name_raw: string | null;
+      score: number;
+      grade: string;
+      grade_point: number;
+    }> = [];
+
+    const reviewMatricNumbers: string[] = [];
+    const resolvedMatricNumbers: string[] = [];
+    let deduplicatedCount = 0;
+
+    for (const candidate of candidates) {
+      const existing = existingByMatric.get(candidate.matric_number);
+      if (!existing) {
+        rowsToInsert.push({
+          batch_id: targetBatchId,
+          course_id: courseId,
+          matric_number: candidate.matric_number,
+          student_name_raw: candidate.student_name_raw,
+          score: candidate.score,
+          grade: candidate.grade,
+          grade_point: candidate.grade_point,
+        });
+        if (candidate.needs_review) {
+          reviewMatricNumbers.push(candidate.matric_number);
+        }
+        continue;
+      }
+
+      deduplicatedCount += 1;
+      if (shouldPreferIncomingRow(existing, candidate)) {
+        rowsToUpdate.push({
+          id: existing.id,
+          student_name_raw:
+            candidate.student_name_raw ?? existing.student_name_raw,
+          score: candidate.score,
+          grade: candidate.grade,
+          grade_point: candidate.grade_point,
+        });
+        if (candidate.needs_review) {
+          reviewMatricNumbers.push(candidate.matric_number);
+        } else {
+          resolvedMatricNumbers.push(candidate.matric_number);
+        }
+      } else if (candidate.needs_review && (existing.score === null || existing.score === 0)) {
+        reviewMatricNumbers.push(candidate.matric_number);
+      }
+    }
+
+    if (rowsToInsert.length > 0) {
+      const { error: insertError } = await supabase
+        .from("course_results")
+        .insert(rowsToInsert);
+
+      if (insertError) {
+        throw new Error(insertError.message);
+      }
+    }
+
+    for (const updateRow of rowsToUpdate) {
+      const { error: updateRowError } = await supabase
+        .from("course_results")
+        .update({
+          student_name_raw: updateRow.student_name_raw,
+          score: updateRow.score,
+          grade: updateRow.grade,
+          grade_point: updateRow.grade_point,
+        })
+        .eq("id", updateRow.id)
+        .eq("batch_id", targetBatchId);
+
+      if (updateRowError) {
+        throw new Error(updateRowError.message);
+      }
     }
 
     const { error: updateBatchError } = await supabase
       .from("result_batches")
       .update({ status: "review" })
-      .eq("id", batch.id);
+      .eq("id", targetBatchId);
 
     if (updateBatchError) {
       throw new Error(updateBatchError.message);
     }
 
     return NextResponse.json({
-      batchId: batch.id,
-      count: rowsToInsert.length,
+      batchId: targetBatchId,
+      count: rowsToInsert.length + rowsToUpdate.length,
+      insertedCount: rowsToInsert.length,
+      updatedCount: rowsToUpdate.length,
+      deduplicatedCount,
       reviewMatricNumbers,
+      resolvedMatricNumbers,
     });
   } catch (err) {
     if (createdBatchId && cleanupClient) {

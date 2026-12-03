@@ -1,7 +1,9 @@
 "use client";
 
 import {
+  useEffect,
   useMemo,
+  useRef,
   useState,
   type ChangeEvent,
   type DragEvent,
@@ -13,7 +15,9 @@ import {
   Check,
   CheckCircle2,
   FileSpreadsheet,
+  FileText,
   GraduationCap,
+  ImageIcon,
   Loader2,
   Plus,
   Search,
@@ -21,6 +25,7 @@ import {
   Sparkles,
   Trash2,
   UploadCloud,
+  X,
 } from "lucide-react";
 import {
   addManualResultRow,
@@ -40,6 +45,7 @@ import {
   CardTitle,
 } from "@/components/ui/Card";
 import { calculateGradeFromScore } from "@/lib/results/grading";
+import { compressBroadsheetImage } from "@/lib/results/image-compression";
 import { createClient } from "@/lib/supabase/client";
 import { cn } from "@/lib/utils";
 import type { CourseResult, ResultBatch } from "@/types/database";
@@ -61,6 +67,47 @@ interface RowDraft {
   matric_number: string;
   student_name_raw: string;
   score: string;
+}
+
+interface QueuedBroadsheetPage {
+  id: string;
+  file: File;
+  previewUrl: string | null;
+  status: "queued" | "compressing" | "uploading" | "scanning" | "done" | "error";
+  extractedCount?: number;
+  error?: string;
+}
+
+const SUPPORTED_EXTENSIONS = [
+  ".jpg",
+  ".jpeg",
+  ".png",
+  ".webp",
+  ".pdf",
+  ".csv",
+  ".xlsx",
+  ".xls",
+];
+
+function isSupportedBroadsheetFile(file: File): boolean {
+  const lowerType = file.type.toLowerCase();
+  if (
+    lowerType.startsWith("image/") ||
+    lowerType === "application/pdf" ||
+    lowerType.includes("csv") ||
+    lowerType.includes("spreadsheet") ||
+    lowerType.includes("excel")
+  ) {
+    return true;
+  }
+  const lowerName = file.name.toLowerCase();
+  return SUPPORTED_EXTENSIONS.some((ext) => lowerName.endsWith(ext));
+}
+
+function formatFileSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
 function sanitizeFileName(name: string): string {
@@ -104,11 +151,14 @@ export function ResultsTab({
   results,
 }: ResultsTabProps) {
   const router = useRouter();
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const queuedPagesRef = useRef<QueuedBroadsheetPage[]>([]);
 
   const [selectedBatchId, setSelectedBatchId] = useState<string | null>(
     batches[0]?.id ?? null
   );
   const [dragging, setDragging] = useState(false);
+  const [queuedPages, setQueuedPages] = useState<QueuedBroadsheetPage[]>([]);
   const [uploadStage, setUploadStage] = useState<string | null>(null);
   const [reviewFlaggedMatrics, setReviewFlaggedMatrics] = useState<string[]>(
     []
@@ -185,96 +235,262 @@ export function ResultsTab({
     [reviewFlaggedMatrics]
   );
 
-  async function processBroadsheetFile(file: File) {
+  useEffect(() => {
+    queuedPagesRef.current = queuedPages;
+  }, [queuedPages]);
+
+  useEffect(() => {
+    return () => {
+      queuedPagesRef.current.forEach((page) => {
+        if (page.previewUrl) {
+          URL.revokeObjectURL(page.previewUrl);
+        }
+      });
+    };
+  }, []);
+
+  const pendingQueueCount = useMemo(
+    () =>
+      queuedPages.filter((p) => p.status === "queued" || p.status === "error")
+        .length,
+    [queuedPages]
+  );
+
+  function enqueueFiles(incomingFiles: File[]) {
+    if (incomingFiles.length === 0) return;
     setError(null);
     setSuccessMsg(null);
 
-    try {
-      const supabase = createClient();
-      const {
-        data: { user },
-      } = await supabase.auth.getUser();
+    const accepted: QueuedBroadsheetPage[] = [];
+    let rejectedCount = 0;
 
-      if (!user) {
-        setError("Your session expired. Please log in again.");
+    incomingFiles.forEach((file) => {
+      if (!isSupportedBroadsheetFile(file)) {
+        rejectedCount += 1;
         return;
       }
 
-      setUploadStage("Uploading broadsheet...");
-      const filePath = `${user.id}/${courseId}/${Date.now()}-${sanitizeFileName(
-        file.name
-      )}`;
+      const id =
+        typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+          ? crypto.randomUUID()
+          : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
 
-      const { error: uploadError } = await supabase.storage
-        .from("result-broadsheets")
-        .upload(filePath, file, {
-          contentType: file.type || "application/octet-stream",
-          upsert: false,
-        });
-
-      if (uploadError) {
-        setError(`Upload failed: ${uploadError.message}`);
-        return;
-      }
-
-      setUploadStage("AI is extracting student scores...");
-      const response = await fetch("/api/results/parse", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          courseId,
-          filePath,
-          mimeType: file.type || "",
-        }),
+      accepted.push({
+        id,
+        file,
+        previewUrl: file.type.startsWith("image/")
+          ? URL.createObjectURL(file)
+          : null,
+        status: "queued",
       });
+    });
 
-      const payload = (await response.json().catch(() => null)) as {
-        batchId?: string;
-        count?: number;
-        reviewMatricNumbers?: string[];
-        error?: string;
-      } | null;
+    if (rejectedCount > 0) {
+      setError(
+        `Skipped ${rejectedCount} unsupported ${
+          rejectedCount === 1 ? "file" : "files"
+        }. Supported: JPG, PNG, WebP, PDF, CSV, XLSX.`
+      );
+    }
 
-      if (!response.ok || !payload?.batchId) {
-        setError(
-          payload?.error ?? "Failed to extract scores from broadsheet."
-        );
-        return;
+    if (accepted.length > 0) {
+      setQueuedPages((prev) => [...prev, ...accepted]);
+    }
+  }
+
+  function removeQueuedPage(pageId: string) {
+    setQueuedPages((prev) => {
+      const target = prev.find((p) => p.id === pageId);
+      if (target?.previewUrl) {
+        URL.revokeObjectURL(target.previewUrl);
+      }
+      return prev.filter((p) => p.id !== pageId);
+    });
+  }
+
+  function clearQueuedPages() {
+    setQueuedPages((prev) => {
+      prev.forEach((page) => {
+        if (page.previewUrl) {
+          URL.revokeObjectURL(page.previewUrl);
+        }
+      });
+      return [];
+    });
+  }
+
+  function updateQueuedPage(
+    pageId: string,
+    patch: Partial<QueuedBroadsheetPage>
+  ) {
+    setQueuedPages((prev) =>
+      prev.map((page) => (page.id === pageId ? { ...page, ...patch } : page))
+    );
+  }
+
+  async function scanQueuedPages(forceNewBatch = false) {
+    const pagesToScan = queuedPages.filter(
+      (p) => p.status === "queued" || p.status === "error"
+    );
+    if (pagesToScan.length === 0 || uploadStage) return;
+
+    setError(null);
+    setSuccessMsg(null);
+
+    const supabase = createClient();
+    const {
+      data: { user },
+    } = await supabase.auth.getUser();
+
+    if (!user) {
+      setError("Your session expired. Please log in again.");
+      return;
+    }
+
+    let targetBatchId: string | null =
+      !forceNewBatch && activeBatch?.status === "review"
+        ? activeBatch.id
+        : null;
+
+    let totalRowsAddedOrUpdated = 0;
+    let totalDeduplicated = 0;
+    let completedPages = 0;
+    let failedPages = 0;
+
+    try {
+      for (let i = 0; i < pagesToScan.length; i += 1) {
+        const page = pagesToScan[i];
+        const pageCounter = `page ${i + 1} of ${pagesToScan.length}`;
+
+        try {
+          let uploadFile = page.file;
+          if (page.file.type.startsWith("image/")) {
+            updateQueuedPage(page.id, {
+              status: "compressing",
+              error: undefined,
+            });
+            setUploadStage(`Compressing ${pageCounter}...`);
+            uploadFile = await compressBroadsheetImage(page.file);
+          }
+
+          updateQueuedPage(page.id, { status: "uploading", error: undefined });
+          setUploadStage(`Uploading ${pageCounter}...`);
+
+          const filePath = `${user.id}/${courseId}/${Date.now()}-${i}-${sanitizeFileName(
+            uploadFile.name
+          )}`;
+
+          const { error: uploadError } = await supabase.storage
+            .from("result-broadsheets")
+            .upload(filePath, uploadFile, {
+              contentType: uploadFile.type || "application/octet-stream",
+              upsert: false,
+            });
+
+          if (uploadError) {
+            throw new Error(`Upload failed: ${uploadError.message}`);
+          }
+
+          updateQueuedPage(page.id, { status: "scanning" });
+          setUploadStage(`Scanning ${pageCounter}...`);
+
+          const response = await fetch("/api/results/parse", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              courseId,
+              filePath,
+              mimeType: uploadFile.type || "",
+              batchId: targetBatchId ?? undefined,
+            }),
+          });
+
+          const payload = (await response.json().catch(() => null)) as {
+            batchId?: string;
+            count?: number;
+            deduplicatedCount?: number;
+            reviewMatricNumbers?: string[];
+            resolvedMatricNumbers?: string[];
+            error?: string;
+          } | null;
+
+          if (!response.ok || !payload?.batchId) {
+            throw new Error(
+              payload?.error ?? "Failed to extract scores from broadsheet."
+            );
+          }
+
+          targetBatchId = payload.batchId;
+          setSelectedBatchId(payload.batchId);
+
+          const resolvedSet = new Set(payload.resolvedMatricNumbers ?? []);
+          const addedReview = payload.reviewMatricNumbers ?? [];
+          setReviewFlaggedMatrics((prev) => {
+            const next = new Set(prev.filter((m) => !resolvedSet.has(m)));
+            addedReview.forEach((m) => next.add(m));
+            return Array.from(next);
+          });
+
+          const pageCount = payload.count ?? 0;
+          totalRowsAddedOrUpdated += pageCount;
+          totalDeduplicated += payload.deduplicatedCount ?? 0;
+          completedPages += 1;
+
+          updateQueuedPage(page.id, {
+            status: "done",
+            extractedCount: pageCount,
+          });
+          router.refresh();
+        } catch (pageErr) {
+          failedPages += 1;
+          updateQueuedPage(page.id, {
+            status: "error",
+            error:
+              pageErr instanceof Error
+                ? pageErr.message
+                : "Failed to scan this page.",
+          });
+        }
       }
 
-      setReviewFlaggedMatrics(payload.reviewMatricNumbers ?? []);
-      setSelectedBatchId(payload.batchId);
-      setSuccessMsg(
-        `Extracted ${payload.count ?? 0} student rows. Review below and publish when ready.`
-      );
-      router.refresh();
-    } catch (err) {
-      setError(
-        err instanceof Error
-          ? err.message
-          : "Unexpected error while uploading broadsheet."
-      );
+      if (completedPages > 0) {
+        const dedupeNote =
+          totalDeduplicated > 0
+            ? ` (${totalDeduplicated} overlapping ${
+                totalDeduplicated === 1 ? "row" : "rows"
+              } deduplicated)`
+            : "";
+        setSuccessMsg(
+          `Scanned ${completedPages} ${
+            completedPages === 1 ? "page" : "pages"
+          }: ${totalRowsAddedOrUpdated} student rows synced${dedupeNote}. Review below and publish when ready.`
+        );
+      }
+
+      if (failedPages > 0) {
+        setError(
+          `${failedPages} ${
+            failedPages === 1 ? "page" : "pages"
+          } failed to scan. Review the flagged items below and retry or remove them.`
+        );
+      }
     } finally {
       setUploadStage(null);
     }
   }
 
   function handleFileInput(event: ChangeEvent<HTMLInputElement>) {
-    const file = event.target.files?.[0];
+    const files = Array.from(event.target.files ?? []);
     event.target.value = "";
-    if (file) {
-      void processBroadsheetFile(file);
-    }
+    enqueueFiles(files);
   }
 
   function handleDrop(event: DragEvent<HTMLLabelElement>) {
     event.preventDefault();
     setDragging(false);
     if (uploadStage) return;
-    const file = event.dataTransfer.files?.[0];
-    if (file) {
-      void processBroadsheetFile(file);
-    }
+    const files = Array.from(event.dataTransfer.files ?? []);
+    enqueueFiles(files);
   }
 
   function getDraftForRow(row: CourseResult): RowDraft {
@@ -670,7 +886,7 @@ export function ResultsTab({
           </div>
         </CardHeader>
 
-        <CardContent>
+        <CardContent className="space-y-4">
           <label
             onDragOver={(e) => {
               e.preventDefault();
@@ -692,7 +908,7 @@ export function ResultsTab({
                   {uploadStage}
                 </p>
                 <p className="text-xs text-muted">
-                  This usually takes a few seconds...
+                  Compressing photos &amp; extracting student rows page by page...
                 </p>
               </div>
             ) : (
@@ -701,22 +917,176 @@ export function ResultsTab({
                   <UploadCloud className="h-5 w-5" />
                 </div>
                 <p className="mt-3 text-sm font-semibold text-foreground">
-                  Drop a broadsheet here or click to browse
+                  Drop broadsheet photos or files here, or click to browse
                 </p>
                 <p className="mt-1 text-xs text-muted">
-                  Supports JPG, PNG, WebP, PDF, CSV, and Excel (.xlsx / .xls)
+                  Select multiple pages at once (JPG, PNG, WebP, PDF, CSV, Excel)
                 </p>
               </>
             )}
 
             <input
+              ref={fileInputRef}
               type="file"
+              multiple
               accept="image/jpeg,image/png,image/webp,application/pdf,.csv,.xlsx,.xls,text/csv,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
               disabled={Boolean(uploadStage)}
               onChange={handleFileInput}
               className="sr-only"
             />
           </label>
+
+          {queuedPages.length > 0 ? (
+            <div className="space-y-3 rounded-xl border border-border bg-surface/60 p-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <p className="text-xs font-semibold uppercase tracking-wider text-foreground">
+                    Broadsheet Pages Queue ({queuedPages.length})
+                  </p>
+                  <p className="text-[11px] text-muted">
+                    {activeBatch?.status === "review"
+                      ? "New scans will append & deduplicate into the active review table."
+                      : "Photos are automatically downscaled in your browser before scanning."}
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    disabled={Boolean(uploadStage)}
+                    onClick={() => fileInputRef.current?.click()}
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    Add More Pages
+                  </Button>
+
+                  {!uploadStage ? (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      onClick={clearQueuedPages}
+                      className="text-muted hover:text-foreground"
+                    >
+                      Clear Queue
+                    </Button>
+                  ) : null}
+
+                  {pendingQueueCount > 0 ? (
+                    <Button
+                      type="button"
+                      variant="primary"
+                      size="sm"
+                      disabled={Boolean(uploadStage)}
+                      onClick={() => void scanQueuedPages(false)}
+                    >
+                      {uploadStage ? (
+                        <>
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          Scanning...
+                        </>
+                      ) : (
+                        <>
+                          <Sparkles className="h-3.5 w-3.5" />
+                          Scan {pendingQueueCount}{" "}
+                          {pendingQueueCount === 1 ? "Page" : "Pages"}
+                        </>
+                      )}
+                    </Button>
+                  ) : null}
+                </div>
+              </div>
+
+              <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+                {queuedPages.map((page, index) => {
+                  const isBusy =
+                    page.status === "compressing" ||
+                    page.status === "uploading" ||
+                    page.status === "scanning";
+
+                  return (
+                    <div
+                      key={page.id}
+                      className={cn(
+                        "flex items-center gap-3 rounded-lg border bg-background p-2.5",
+                        page.status === "error"
+                          ? "border-danger-border bg-danger-bg/30"
+                          : page.status === "done"
+                          ? "border-success-border bg-success-bg/20"
+                          : "border-border"
+                      )}
+                    >
+                      {page.previewUrl ? (
+                        // eslint-disable-next-line @next/next/no-img-element
+                        <img
+                          src={page.previewUrl}
+                          alt={`Page ${index + 1}: ${page.file.name}`}
+                          className="h-12 w-12 shrink-0 rounded-md border border-border object-cover"
+                        />
+                      ) : (
+                        <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-md border border-border bg-surface text-brand-maroon">
+                          {page.file.type.startsWith("image/") ? (
+                            <ImageIcon className="h-5 w-5" />
+                          ) : (
+                            <FileText className="h-5 w-5" />
+                          )}
+                        </div>
+                      )}
+
+                      <div className="min-w-0 flex-1 space-y-0.5">
+                        <p className="truncate text-xs font-semibold text-foreground">
+                          Page {index + 1}: {page.file.name}
+                        </p>
+                        <p className="text-[11px] text-muted">
+                          {formatFileSize(page.file.size)} &bull;{" "}
+                          {page.status === "queued"
+                            ? "Ready to scan"
+                            : page.status === "compressing"
+                            ? "Compressing..."
+                            : page.status === "uploading"
+                            ? "Uploading..."
+                            : page.status === "scanning"
+                            ? "AI scanning..."
+                            : page.status === "done"
+                            ? `Done (${page.extractedCount ?? 0} rows)`
+                            : page.error ?? "Failed"}
+                        </p>
+                      </div>
+
+                      {isBusy ? (
+                        <Loader2 className="h-4 w-4 shrink-0 animate-spin text-brand-maroon" />
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={Boolean(uploadStage)}
+                          onClick={() => removeQueuedPage(page.id)}
+                          aria-label={`Remove ${page.file.name}`}
+                          className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted transition-colors hover:bg-danger-bg hover:text-danger disabled:opacity-40 cursor-pointer"
+                        >
+                          <X className="h-3.5 w-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          ) : activeBatch?.status === "review" ? (
+            <div className="flex justify-end">
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                disabled={Boolean(uploadStage)}
+                onClick={() => fileInputRef.current?.click()}
+              >
+                <Plus className="h-3.5 w-3.5" />
+                Add More Pages
+              </Button>
+            </div>
+          ) : null}
         </CardContent>
       </Card>
 
