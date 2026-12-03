@@ -3,6 +3,7 @@
 import { randomInt, randomUUID } from "node:crypto";
 import { revalidatePath } from "next/cache";
 import { resolveUserRole } from "@/lib/auth/roles";
+import { sendCourseNotifications } from "@/lib/notifications/send";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { createClient } from "@/lib/supabase/server";
 import type { Course } from "@/types/database";
@@ -313,7 +314,7 @@ export async function assignCourseRep(
 
   const { data: course } = await supabase
     .from("courses")
-    .select("id, lecturer_id, course_rep_id")
+    .select("id, lecturer_id, course_rep_id, course_code, title")
     .eq("id", courseId)
     .maybeSingle();
 
@@ -389,6 +390,15 @@ export async function assignCourseRep(
       }
     }
   }
+
+  await sendCourseNotifications({
+    supabase,
+    userIds: [studentId],
+    title: `${course.course_code}: Assigned as Course Rep`,
+    message: `You have been assigned as Course Rep for ${course.course_code} (${course.title}).`,
+    link: `/courses/${courseId}?tab=overview`,
+    excludeUserId: user.id,
+  });
 
   revalidatePath(`/courses/${courseId}`);
   revalidatePath("/lecturer");

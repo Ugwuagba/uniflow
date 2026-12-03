@@ -26,6 +26,7 @@ export interface NotificationBellProps {
 }
 
 type CourseTabSlug =
+  | "overview"
   | "assignments"
   | "live"
   | "results"
@@ -57,6 +58,9 @@ function inferNotificationTab(
   }
   if (/\b(graded|assignment|assignments|submission|submitted|deadline)\b/.test(haystack)) {
     return "assignments";
+  }
+  if (/\b(course rep|assigned)\b/.test(haystack)) {
+    return "overview";
   }
 
   return null;

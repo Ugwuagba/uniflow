@@ -1,6 +1,7 @@
 import { revalidatePath } from "next/cache";
 import { NextResponse } from "next/server";
 import { GoogleGenAI, Type, type Schema } from "@google/genai";
+import { sendCourseNotifications } from "@/lib/notifications/send";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { createClient } from "@/lib/supabase/server";
 
@@ -314,15 +315,17 @@ export async function POST(request: Request) {
       );
     }
 
-    const recipientId = course.course_rep_id ?? course.lecturer_id;
-    if (process.env.SUPABASE_SERVICE_ROLE_KEY && recipientId !== user.id) {
-      await adminOrUserClient.from("notifications").insert({
-        user_id: recipientId,
-        title: `${course.course_code}: Textbook Receipt Uploaded`,
-        message: `A student uploaded a payment receipt for ${textbook.title}.`,
-        link: `/courses/${courseId}?tab=textbooks`,
-      });
-    }
+    const staffIds = [course.lecturer_id, course.course_rep_id].filter(
+      (id): id is string => Boolean(id)
+    );
+    await sendCourseNotifications({
+      supabase,
+      userIds: staffIds,
+      title: `${course.course_code}: Textbook Receipt Uploaded`,
+      message: `A student uploaded a payment receipt for ${textbook.title}.`,
+      link: `/courses/${courseId}?tab=textbooks`,
+      excludeUserId: user.id,
+    });
 
     revalidatePath(`/courses/${courseId}`);
     revalidatePath("/course-rep/textbooks");

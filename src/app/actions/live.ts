@@ -2,7 +2,7 @@
 
 import { revalidatePath } from "next/cache";
 import { resolveUserRole } from "@/lib/auth/roles";
-import { createAdminClient } from "@/lib/supabase/admin";
+import { notifyEnrolledCourseStudents } from "@/lib/notifications/send";
 import { createClient } from "@/lib/supabase/server";
 import type { LiveSession } from "@/types/database";
 
@@ -10,13 +10,6 @@ export interface LiveActionResult<T = undefined> {
   ok: boolean;
   error?: string;
   data?: T;
-}
-
-function getPrivilegedClientOrNull() {
-  if (!process.env.SUPABASE_SERVICE_ROLE_KEY) {
-    return null;
-  }
-  return createAdminClient();
 }
 
 async function authorizeCourseLecturer(courseId: string) {
@@ -59,26 +52,13 @@ async function notifyEnrolledStudents(
   title: string,
   message: string
 ) {
-  const notifyClient = getPrivilegedClientOrNull() ?? supabase;
-  const { data: enrollments } = await notifyClient
-    .from("enrollments")
-    .select("student_id")
-    .eq("course_id", courseId);
-
-  const studentIds = Array.from(
-    new Set((enrollments ?? []).map((e) => e.student_id))
-  );
-
-  if (studentIds.length > 0) {
-    await notifyClient.from("notifications").insert(
-      studentIds.map((studentId) => ({
-        user_id: studentId,
-        title,
-        message,
-        link: `/courses/${courseId}?tab=live`,
-      }))
-    );
-  }
+  await notifyEnrolledCourseStudents({
+    supabase,
+    courseId,
+    title,
+    message,
+    link: `/courses/${courseId}?tab=live`,
+  });
 }
 
 /**

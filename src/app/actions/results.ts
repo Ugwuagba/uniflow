@@ -2,8 +2,8 @@
 
 import { revalidatePath } from "next/cache";
 import { resolveUserRole } from "@/lib/auth/roles";
+import { notifyEnrolledCourseStudents } from "@/lib/notifications/send";
 import { calculateGradeFromScore } from "@/lib/results/grading";
-import { createAdminClient } from "@/lib/supabase/admin";
 import { createClient } from "@/lib/supabase/server";
 import type { CourseResult } from "@/types/database";
 
@@ -11,13 +11,6 @@ export interface ResultActionResult<T = undefined> {
   ok: boolean;
   error?: string;
   data?: T;
-}
-
-function getPrivilegedClientOrNull() {
-  if (!process.env.SUPABASE_SERVICE_ROLE_KEY) {
-    return null;
-  }
-  return createAdminClient();
 }
 
 async function authorizeCourseLecturer(courseId: string) {
@@ -241,27 +234,13 @@ export async function publishResultBatch(
     return { ok: false, error: publishError.message };
   }
 
-  // Notify all enrolled students in this course.
-  const adminOrUserClient = getPrivilegedClientOrNull() ?? auth.supabase;
-  const { data: enrollments } = await adminOrUserClient
-    .from("enrollments")
-    .select("student_id")
-    .eq("course_id", courseId);
-
-  const studentIds = Array.from(
-    new Set((enrollments ?? []).map((e) => e.student_id))
-  );
-
-  if (studentIds.length > 0) {
-    await adminOrUserClient.from("notifications").insert(
-      studentIds.map((studentId) => ({
-        user_id: studentId,
-        title: `${auth.course.course_code} Results Published`,
-        message: `Results for ${auth.course.course_code} have been published`,
-        link: `/courses/${courseId}?tab=results`,
-      }))
-    );
-  }
+  await notifyEnrolledCourseStudents({
+    supabase: auth.supabase,
+    courseId,
+    title: `${auth.course.course_code} Results Published`,
+    message: `Results for ${auth.course.course_code} have been published`,
+    link: `/courses/${courseId}?tab=results`,
+  });
 
   revalidatePath(`/courses/${courseId}`);
   revalidatePath("/lecturer/results");

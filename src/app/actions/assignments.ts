@@ -2,6 +2,10 @@
 
 import { revalidatePath } from "next/cache";
 import { resolveUserRole } from "@/lib/auth/roles";
+import {
+  notifyEnrolledCourseStudents,
+  sendCourseNotifications,
+} from "@/lib/notifications/send";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { createClient } from "@/lib/supabase/server";
 import type { Assignment, Submission } from "@/types/database";
@@ -98,26 +102,13 @@ export async function createAssignment(
     };
   }
 
-  const notifyClient = getPrivilegedClientOrNull() ?? supabase;
-  const { data: enrollments } = await notifyClient
-    .from("enrollments")
-    .select("student_id")
-    .eq("course_id", courseId);
-
-  const studentIds = Array.from(
-    new Set((enrollments ?? []).map((e) => e.student_id))
-  );
-
-  if (studentIds.length > 0) {
-    await notifyClient.from("notifications").insert(
-      studentIds.map((studentId) => ({
-        user_id: studentId,
-        title: `${course.course_code}: New Assignment`,
-        message: `New assignment posted: ${title}`,
-        link: `/courses/${courseId}?tab=assignments`,
-      }))
-    );
-  }
+  await notifyEnrolledCourseStudents({
+    supabase,
+    courseId,
+    title: `${course.course_code}: New Assignment`,
+    message: `New assignment posted: ${title}`,
+    link: `/courses/${courseId}?tab=assignments`,
+  });
 
   revalidatePath(`/courses/${courseId}`);
   revalidatePath("/lecturer");
@@ -277,15 +268,14 @@ export async function submitAssignment(
     };
   }
 
-  const adminClient = getPrivilegedClientOrNull();
-  if (adminClient && course.lecturer_id !== user.id) {
-    await adminClient.from("notifications").insert({
-      user_id: course.lecturer_id,
-      title: `${course.course_code}: Assignment Submitted`,
-      message: `A student submitted "${assignment.title}"${status === "late" ? " (late)" : ""}.`,
-      link: `/courses/${input.courseId}?tab=assignments`,
-    });
-  }
+  await sendCourseNotifications({
+    supabase,
+    userIds: [course.lecturer_id],
+    title: `${course.course_code}: Assignment Submitted`,
+    message: `A student submitted "${assignment.title}"${status === "late" ? " (late)" : ""}.`,
+    link: `/courses/${input.courseId}?tab=assignments`,
+    excludeUserId: user.id,
+  });
 
   revalidatePath(`/courses/${input.courseId}`);
   revalidatePath("/student");
@@ -553,10 +543,9 @@ export async function gradeSubmission(
     };
   }
 
-  // Insert in-app notification for the student using privileged client to bypass user-scoped RLS.
-  const notifyClient = getPrivilegedClientOrNull() ?? auth.supabase;
-  await notifyClient.from("notifications").insert({
-    user_id: existing.student_id,
+  await sendCourseNotifications({
+    supabase: auth.supabase,
+    userIds: [existing.student_id],
     title: `${auth.course.course_code}: ${assignment.title}`,
     message: `Your assignment has been graded: ${roundedScore}/100`,
     link: `/courses/${input.courseId}?tab=assignments`,

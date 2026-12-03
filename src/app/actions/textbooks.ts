@@ -2,6 +2,10 @@
 
 import { revalidatePath } from "next/cache";
 import { resolveUserRole } from "@/lib/auth/roles";
+import {
+  notifyEnrolledCourseStudents,
+  sendCourseNotifications,
+} from "@/lib/notifications/send";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { createClient } from "@/lib/supabase/server";
 import type { Textbook, TextbookPayment } from "@/types/database";
@@ -116,26 +120,13 @@ export async function createTextbook(
     };
   }
 
-  const notifyClient = getPrivilegedClientOrNull() ?? auth.supabase;
-  const { data: enrollments } = await notifyClient
-    .from("enrollments")
-    .select("student_id")
-    .eq("course_id", courseId);
-
-  const studentIds = Array.from(
-    new Set((enrollments ?? []).map((e) => e.student_id))
-  );
-
-  if (studentIds.length > 0) {
-    await notifyClient.from("notifications").insert(
-      studentIds.map((studentId) => ({
-        user_id: studentId,
-        title: `${auth.course.course_code}: New Textbook Listed`,
-        message: `${title} (₦${roundedPrice.toLocaleString()}) is now available.`,
-        link: `/courses/${courseId}?tab=textbooks`,
-      }))
-    );
-  }
+  await notifyEnrolledCourseStudents({
+    supabase: auth.supabase,
+    courseId,
+    title: `${auth.course.course_code}: New Textbook Listed`,
+    message: `${title} (₦${roundedPrice.toLocaleString()}) is now available.`,
+    link: `/courses/${courseId}?tab=textbooks`,
+  });
 
   revalidatePath(`/courses/${courseId}`);
   revalidatePath("/course-rep/textbooks");
@@ -406,14 +397,14 @@ export async function updatePaymentStatus(input: {
     };
   }
 
-  const notifyClient = getPrivilegedClientOrNull() ?? auth.supabase;
   const message =
     input.status === "confirmed"
       ? `Payment confirmed for ${resolved.textbook.title}. You are now on the paid list.`
       : `Your receipt for ${resolved.textbook.title} was flagged. Please contact your Course Rep.`;
 
-  await notifyClient.from("notifications").insert({
-    user_id: resolved.payment.student_id,
+  await sendCourseNotifications({
+    supabase: auth.supabase,
+    userIds: [resolved.payment.student_id],
     title:
       input.status === "confirmed"
         ? "Textbook Payment Confirmed"
@@ -475,9 +466,9 @@ export async function toggleTextbookCollected(input: {
   }
 
   if (input.collected) {
-    const notifyClient = getPrivilegedClientOrNull() ?? auth.supabase;
-    await notifyClient.from("notifications").insert({
-      user_id: resolved.payment.student_id,
+    await sendCourseNotifications({
+      supabase: auth.supabase,
+      userIds: [resolved.payment.student_id],
       title: "Textbook Handover Confirmed",
       message: `Textbook handover confirmed: ${resolved.textbook.title}`,
       link: `/courses/${input.courseId}?tab=textbooks`,
