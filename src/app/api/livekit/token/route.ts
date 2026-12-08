@@ -119,38 +119,62 @@ export async function POST(request: Request) {
       );
     }
 
-    const livekitUrl = process.env.NEXT_PUBLIC_LIVEKIT_URL;
-    const apiKey = process.env.LIVEKIT_API_KEY;
-    const apiSecret = process.env.LIVEKIT_API_SECRET;
+    const livekitUrl = (
+      process.env.NEXT_PUBLIC_LIVEKIT_URL ||
+      process.env.LIVEKIT_URL ||
+      ""
+    ).trim();
+    const apiKey = (process.env.LIVEKIT_API_KEY || "").trim();
+    const apiSecret = (process.env.LIVEKIT_API_SECRET || "").trim();
 
     if (!livekitUrl || !apiKey || !apiSecret) {
       return NextResponse.json(
         {
           error:
-            "LiveKit is not configured yet. Add LIVEKIT_API_KEY, LIVEKIT_API_SECRET, and NEXT_PUBLIC_LIVEKIT_URL to .env.local.",
+            "LiveKit is not configured yet. Add LIVEKIT_API_KEY, LIVEKIT_API_SECRET, and NEXT_PUBLIC_LIVEKIT_URL to your environment variables.",
         },
         { status: 503 }
       );
     }
 
+    if (!livekitUrl.startsWith("wss://")) {
+      return NextResponse.json(
+        {
+          error:
+            "Invalid LiveKit server URL. NEXT_PUBLIC_LIVEKIT_URL must start with wss://.",
+        },
+        { status: 503 }
+      );
+    }
+
+    const roomId = session.livekit_room_id?.trim();
+    if (!roomId) {
+      return NextResponse.json(
+        { error: "Live session is missing a valid room identifier." },
+        { status: 500 }
+      );
+    }
+
     const metadataName =
       typeof user.user_metadata?.full_name === "string"
-        ? user.user_metadata.full_name
+        ? user.user_metadata.full_name.trim()
         : null;
     const fullName =
-      profile?.full_name ?? metadataName ?? user.email ?? "UniFlow Member";
+      profile?.full_name?.trim() ||
+      metadataName ||
+      user.email?.trim() ||
+      "UniFlow Member";
 
     const accessToken = new AccessToken(apiKey, apiSecret, {
       identity: user.id,
-      name: `${fullName}${
-        isLecturer ? " (Lecturer)" : isCourseRep ? " (Course Rep)" : ""
-      }`,
+      name: `${fullName}${isLecturer ? " (Lecturer)" : isCourseRep ? " (Course Rep)" : ""
+        }`,
       ttl: "4h",
     });
 
     accessToken.addGrant({
       roomJoin: true,
-      room: session.livekit_room_id,
+      room: roomId,
       canPublish: true,
       canSubscribe: true,
       canPublishData: true,
@@ -158,11 +182,17 @@ export async function POST(request: Request) {
     });
 
     const jwt = await accessToken.toJwt();
+    if (typeof jwt !== "string" || jwt.trim().length === 0) {
+      return NextResponse.json(
+        { error: "Failed to sign LiveKit access token." },
+        { status: 500 }
+      );
+    }
 
     return NextResponse.json({
-      token: jwt,
+      token: jwt.trim(),
       serverUrl: livekitUrl,
-      roomName: session.livekit_room_id,
+      roomName: roomId,
     });
   } catch (err) {
     const message =

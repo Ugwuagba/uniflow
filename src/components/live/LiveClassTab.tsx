@@ -1,6 +1,7 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { Component, useMemo, useState, type ReactNode } from "react";
+import dynamic from "next/dynamic";
 import { useRouter } from "next/navigation";
 import {
   AlertCircle,
@@ -16,7 +17,6 @@ import {
   startLiveSessionNow,
   updateLiveSessionStatus,
 } from "@/app/actions/live";
-import { LiveClassroomRoom } from "@/components/live/LiveClassroomRoom";
 import { ScheduleSessionModal } from "@/components/live/ScheduleSessionModal";
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
@@ -28,6 +28,80 @@ import {
   CardTitle,
 } from "@/components/ui/Card";
 import type { LiveSession } from "@/types/database";
+
+const LiveClassroomRoom = dynamic(
+  () =>
+    import("@/components/live/LiveClassroomRoom").then(
+      (mod) => mod.LiveClassroomRoom
+    ),
+  {
+    ssr: false,
+    loading: () => (
+      <div className="flex items-center justify-center gap-2 rounded-2xl border border-border bg-background p-12 text-sm text-muted">
+        <Loader2 className="h-4 w-4 animate-spin text-brand-maroon" />
+        Connecting to live classroom...
+      </div>
+    ),
+  }
+);
+
+interface LiveKitErrorBoundaryProps {
+  onDismiss: () => void;
+  children: ReactNode;
+}
+
+interface LiveKitErrorBoundaryState {
+  errorMessage: string | null;
+}
+
+class LiveKitErrorBoundary extends Component<
+  LiveKitErrorBoundaryProps,
+  LiveKitErrorBoundaryState
+> {
+  state: LiveKitErrorBoundaryState = { errorMessage: null };
+
+  static getDerivedStateFromError(error: Error): LiveKitErrorBoundaryState {
+    return {
+      errorMessage:
+        error?.message || "An unexpected error occurred in the live classroom.",
+    };
+  }
+
+  componentDidCatch(error: Error) {
+    console.error("[LiveKitErrorBoundary]", error);
+  }
+
+  render() {
+    if (this.state.errorMessage) {
+      return (
+        <div
+          role="alert"
+          className="space-y-3 rounded-xl border border-danger-border bg-danger-bg p-4 text-xs text-danger"
+        >
+          <div className="flex items-start gap-2 font-medium">
+            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+            <span>
+              Live classroom could not start: {this.state.errorMessage}
+            </span>
+          </div>
+          <Button
+            type="button"
+            variant="secondary"
+            size="sm"
+            onClick={() => {
+              this.setState({ errorMessage: null });
+              this.props.onDismiss();
+            }}
+          >
+            Return to Live Sessions
+          </Button>
+        </div>
+      );
+    }
+
+    return this.props.children;
+  }
+}
 
 export interface LiveClassTabProps {
   courseId: string;
@@ -105,23 +179,34 @@ export function LiveClassTab({
       });
 
       const payload = (await response.json().catch(() => null)) as {
-        token?: string;
-        serverUrl?: string;
+        token?: unknown;
+        serverUrl?: unknown;
         error?: string;
       } | null;
 
-      if (!response.ok || !payload?.token || !payload?.serverUrl) {
+      const resolvedToken =
+        typeof payload?.token === "string" ? payload.token.trim() : "";
+      const resolvedUrl =
+        typeof payload?.serverUrl === "string" ? payload.serverUrl.trim() : "";
+
+      if (
+        !response.ok ||
+        resolvedToken.length === 0 ||
+        !resolvedUrl.startsWith("wss://")
+      ) {
         setError(
           payload?.error ??
-            "Could not connect to LiveKit classroom. Check your configuration."
+            (resolvedUrl && !resolvedUrl.startsWith("wss://")
+              ? "Invalid LiveKit server URL. Expected a wss:// endpoint."
+              : "Could not connect to LiveKit classroom. Check your configuration.")
         );
         return;
       }
 
       setActiveConnection({
         session,
-        token: payload.token,
-        serverUrl: payload.serverUrl,
+        token: resolvedToken,
+        serverUrl: resolvedUrl,
       });
     } catch {
       setError("Network error while connecting to live classroom.");
@@ -183,20 +268,29 @@ export function LiveClassTab({
     }
   }
 
-  if (activeConnection) {
+  if (
+    activeConnection &&
+    typeof activeConnection.token === "string" &&
+    activeConnection.token.length > 0 &&
+    activeConnection.serverUrl.startsWith("wss://")
+  ) {
+    const handleLeave = () => {
+      setActiveConnection(null);
+      router.refresh();
+    };
+
     return (
-      <LiveClassroomRoom
-        courseId={courseId}
-        courseCode={courseCode}
-        session={activeConnection.session}
-        token={activeConnection.token}
-        serverUrl={activeConnection.serverUrl}
-        isLecturer={isLecturer}
-        onLeave={() => {
-          setActiveConnection(null);
-          router.refresh();
-        }}
-      />
+      <LiveKitErrorBoundary onDismiss={handleLeave}>
+        <LiveClassroomRoom
+          courseId={courseId}
+          courseCode={courseCode}
+          session={activeConnection.session}
+          token={activeConnection.token}
+          serverUrl={activeConnection.serverUrl}
+          isLecturer={isLecturer}
+          onLeave={handleLeave}
+        />
+      </LiveKitErrorBoundary>
     );
   }
 

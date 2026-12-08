@@ -79,17 +79,19 @@ function ClassroomInner({
 
   // Disable local camera and incoming remote camera video tracks when Audio-Only mode is active.
   useEffect(() => {
+    if (!room) return;
+
     async function applyBandwidthPreference() {
       if (lowBandwidth) {
         try {
-          await room.localParticipant.setCameraEnabled(false);
+          await room.localParticipant?.setCameraEnabled(false);
         } catch {
           // Ignore if no camera permission
         }
       }
 
-      room.remoteParticipants.forEach((participant) => {
-        participant.trackPublications.forEach((pub) => {
+      room.remoteParticipants?.forEach((participant) => {
+        participant.trackPublications?.forEach((pub) => {
           if (pub.source === Track.Source.Camera) {
             pub.setEnabled(!lowBandwidth);
           }
@@ -121,7 +123,11 @@ function ClassroomInner({
     : allTracks;
 
   async function handleLeaveRoom() {
-    await room.disconnect();
+    try {
+      await room?.disconnect();
+    } catch {
+      // Ignore disconnect errors if already closed
+    }
     onLeave();
   }
 
@@ -138,7 +144,11 @@ function ClassroomInner({
         setActionError(result.error ?? "Failed to end class.");
         return;
       }
-      await room.disconnect();
+      try {
+        await room?.disconnect();
+      } catch {
+        // Ignore disconnect errors if already closed
+      }
       onLeave();
       router.refresh();
     } finally {
@@ -311,26 +321,61 @@ export function LiveClassroomRoom({
   const [lowBandwidth, setLowBandwidth] = useState(false);
   const [roomError, setRoomError] = useState<string | null>(null);
 
+  const hasValidConnection =
+    typeof token === "string" &&
+    token.trim().length > 0 &&
+    typeof serverUrl === "string" &&
+    serverUrl.trim().startsWith("wss://");
+
+  if (!hasValidConnection) {
+    return (
+      <div
+        role="alert"
+        className="space-y-3 rounded-xl border border-danger-border bg-danger-bg p-4 text-xs text-danger"
+      >
+        <div className="flex items-start gap-2 font-medium">
+          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+          <span>
+            Invalid LiveKit connection credentials. Please check the LiveKit
+            server URL and token configuration.
+          </span>
+        </div>
+        <Button type="button" variant="secondary" size="sm" onClick={onLeave}>
+          Return to Live Sessions
+        </Button>
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-3">
       {roomError ? (
         <div
           role="alert"
-          className="flex items-start gap-2 rounded-lg border border-danger-border bg-danger-bg px-3.5 py-2.5 text-xs font-medium text-danger"
+          className="flex items-start justify-between gap-3 rounded-lg border border-danger-border bg-danger-bg px-3.5 py-2.5 text-xs font-medium text-danger"
         >
-          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
-          <span>{roomError}</span>
+          <div className="flex items-start gap-2">
+            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+            <span>{roomError}</span>
+          </div>
+          <Button type="button" variant="secondary" size="sm" onClick={onLeave}>
+            Exit Room
+          </Button>
         </div>
       ) : null}
 
       <LiveKitRoom
-        token={token}
-        serverUrl={serverUrl}
+        token={token.trim()}
+        serverUrl={serverUrl.trim()}
         connect={true}
         audio={true}
         video={!lowBandwidth}
         onDisconnected={onLeave}
-        onError={(err) => setRoomError(err.message)}
+        onError={(err) =>
+          setRoomError(
+            err?.message || "Unable to connect to the live classroom."
+          )
+        }
         data-lk-theme="default"
       >
         <ClassroomInner
