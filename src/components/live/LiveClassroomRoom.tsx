@@ -5,9 +5,11 @@ import { useRouter } from "next/navigation";
 import {
   ControlBar,
   GridLayout,
+  LayoutContextProvider,
   LiveKitRoom,
   ParticipantTile,
   RoomAudioRenderer,
+  useCreateLayoutContext,
   useParticipants,
   useRoomContext,
   useTracks,
@@ -318,6 +320,7 @@ export function LiveClassroomRoom({
   isLecturer,
   onLeave,
 }: LiveClassroomRoomProps) {
+  const layoutContext = useCreateLayoutContext();
   const [lowBandwidth, setLowBandwidth] = useState(false);
   const [roomError, setRoomError] = useState<string | null>(null);
 
@@ -378,15 +381,17 @@ export function LiveClassroomRoom({
         }
         data-lk-theme="default"
       >
-        <ClassroomInner
-          courseId={courseId}
-          courseCode={courseCode}
-          session={session}
-          isLecturer={isLecturer}
-          lowBandwidth={lowBandwidth}
-          onToggleLowBandwidth={() => setLowBandwidth((prev) => !prev)}
-          onLeave={onLeave}
-        />
+        <LayoutContextProvider value={layoutContext}>
+          <ClassroomInner
+            courseId={courseId}
+            courseCode={courseCode}
+            session={session}
+            isLecturer={isLecturer}
+            lowBandwidth={lowBandwidth}
+            onToggleLowBandwidth={() => setLowBandwidth((prev) => !prev)}
+            onLeave={onLeave}
+          />
+        </LayoutContextProvider>
       </LiveKitRoom>
     </div>
   );
